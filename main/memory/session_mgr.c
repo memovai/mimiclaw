@@ -50,16 +50,19 @@ esp_err_t session_append(const char *chat_id, const char *role, const char *cont
     return ESP_OK;
 }
 
-esp_err_t session_get_history_json(const char *chat_id, char *buf, size_t size, int max_msgs)
+cJSON *session_get_history(const char *chat_id, int max_msgs)
 {
+    if (max_msgs <= 0 || max_msgs > MIMI_SESSION_MAX_MSGS) {
+        max_msgs = MIMI_SESSION_MAX_MSGS;
+    }
+
     char path[64];
     session_path(chat_id, path, sizeof(path));
 
     FILE *f = fopen(path, "r");
     if (!f) {
         /* No history yet */
-        snprintf(buf, size, "[]");
-        return ESP_OK;
+        return cJSON_CreateArray();
     }
 
     /* Read all lines into a ring buffer of cJSON objects */
@@ -109,6 +112,17 @@ esp_err_t session_get_history_json(const char *chat_id, char *buf, size_t size, 
     for (int i = 0; i < count; i++) {
         int idx = (cleanup_start + i) % max_msgs;
         cJSON_Delete(messages[idx]);
+    }
+
+    return arr;
+}
+
+esp_err_t session_get_history_json(const char *chat_id, char *buf, size_t size, int max_msgs)
+{
+    cJSON *arr = session_get_history(chat_id, max_msgs);
+    if (!arr) {
+        snprintf(buf, size, "[]");
+        return ESP_ERR_NO_MEM;
     }
 
     char *json_str = cJSON_PrintUnformatted(arr);

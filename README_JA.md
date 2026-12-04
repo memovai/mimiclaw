@@ -35,6 +35,8 @@ Telegramでメッセージを送ると、ESP32-S3がWiFi経由で受信し、エ
 
 ## クイックスタート
 
+評価条件と測定結果は [Benchmarks](README.md#benchmarks) を参照してください。
+
 ### 必要なもの
 
 - **ESP32-S3開発ボード**（16MB Flash + 8MB PSRAM搭載、例：小智AIボード、約$10）

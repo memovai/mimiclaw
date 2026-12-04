@@ -1,5 +1,7 @@
 #include "heartbeat/heartbeat.h"
 #include "mimi_config.h"
+#include "memory/profile_store.h"
+#include "memory/event_log.h"
 #include "bus/message_bus.h"
 
 #include <stdio.h>
@@ -108,6 +110,22 @@ static bool heartbeat_send(void)
 static void heartbeat_timer_callback(TimerHandle_t xTimer)
 {
     (void)xTimer;
+
+    /* Slot memory buffers writes to spare the flash write life, so force a
+       flush here. The threshold flush handles batching within a busy period;
+       this bounds how much can be lost to a power cut when the agent is idle. */
+    if (profile_is_dirty()) {
+        ESP_LOGI(TAG, "flushing %u pending memory changes", (unsigned)profile_dirty_count());
+        profile_flush();
+    }
+
+    /* Decay old events to keep the log bounded, then persist both stores. */
+    size_t collapsed = event_rollup();
+    if (collapsed > 0) {
+        ESP_LOGI(TAG, "event rollup collapsed %u rows", (unsigned)collapsed);
+    }
+    event_flush();
+
     heartbeat_send();
 }
 

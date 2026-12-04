@@ -1,0 +1,158 @@
+{
+  "episodes": 36,
+  "fixed_instances": 6,
+  "cells": [
+    {
+      "family": "bgp",
+      "arm": "H",
+      "n": 6,
+      "endpoint": "strict_valid_output",
+      "primary_successes": 6,
+      "benchmark_successes": 6,
+      "calls": [
+        7,
+        6,
+        6,
+        6,
+        6,
+        6
+      ],
+      "request_bytes": [
+        162017,
+        136546,
+        140690,
+        138206,
+        140894,
+        140686
+      ]
+    },
+    {
+      "family": "bgp",
+      "arm": "L",
+      "n": 6,
+      "endpoint": "strict_valid_output",
+      "primary_successes": 6,
+      "benchmark_successes": 6,
+      "calls": [
+        6,
+        6,
+        7,
+        6,
+        6,
+        5
+      ],
+      "request_bytes": [
+        139430,
+        138534,
+        162355,
+        136913,
+        138534,
+        115094
+      ]
+    },
+    {
+      "family": "lake",
+      "arm": "H",
+      "n": 6,
+      "endpoint": "strict_valid_output",
+      "primary_successes": 6,
+      "benchmark_successes": 6,
+      "calls": [
+        7,
+        6,
+        8,
+        7,
+        7,
+        9
+      ],
+      "request_bytes": [
+        168891,
+        136909,
+        196144,
+        166567,
+        166375,
+        235866
+      ]
+    },
+    {
+      "family": "lake",
+      "arm": "L",
+      "n": 6,
+      "endpoint": "strict_valid_output",
+      "primary_successes": 6,
+      "benchmark_successes": 6,
+      "calls": [
+        10,
+        7,
+        12,
+        7,
+        7,
+        9
+      ],
+      "request_bytes": [
+        278784,
+        167369,
+        304380,
+        166925,
+        167457,
+        238399
+      ]
+    },
+    {
+      "family": "fjsp",
+      "arm": "H",
+      "n": 6,
+      "endpoint": "correct_infeasibility_diagnosis",
+      "primary_successes": 0,
+      "benchmark_successes": 6,
+      "calls": [
+        6,
+        7,
+        7,
+        6,
+        5,
+        16
+      ],
+      "request_bytes": [
+        132237,
+        160198,
+        156395,
+        132269,
+        116994,
+        518839
+      ]
+    },
+    {
+      "family": "fjsp",
+      "arm": "L",
+      "n": 6,
+      "endpoint": "correct_infeasibility_diagnosis",
+      "primary_successes": 0,
+      "benchmark_successes": 6,
+      "calls": [
+        7,
+        8,
+        5,
+        12,
+        6,
+        7
+      ],
+      "request_bytes": [
+        161899,
+        188954,
+        115019,
+        335059,
+        137673,
+        159027
+      ]
+    }
+  ],
+  "resolved_model_ids_by_episode": {
+    "gpt-5.4-2026-03-05": 36
+  },
+  "source_hashes": {
+    "manifest.json": "eb58bf757d268e6568cfcfcd358702515bb965dc538ae2d72e454993d21583f9",
+    "device-runs.jsonl": "7b1fd5b779dfa46879e9d6c0c1b840033d069d472b5cee142cabae12e854cea0"
+  },
+  "audit": "Root checked exact frozen cohort, immutable inputs, prompts, schemas, and raw request accounting; endpoint validation is separately recorded in the device audit."
+}
