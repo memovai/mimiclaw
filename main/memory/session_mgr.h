@@ -2,6 +2,7 @@
 
 #include "esp_err.h"
 #include <stddef.h>
+#include "cJSON.h"
 
 /**
  * Initialize session manager.
@@ -17,9 +18,20 @@ esp_err_t session_mgr_init(void);
 esp_err_t session_append(const char *chat_id, const char *role, const char *content);
 
 /**
- * Load session history as a JSON array string suitable for LLM messages.
- * Returns the last max_msgs messages as:
+ * Load session history as a cJSON array suitable for LLM messages:
  * [{"role":"user","content":"..."},{"role":"assistant","content":"..."},...]
+ * Returns the last max_msgs messages (clamped to MIMI_SESSION_MAX_MSGS).
+ * Caller owns the returned array; never returns NULL on I/O errors,
+ * an empty array is returned instead. Returns NULL only on OOM.
+ *
+ * @param chat_id   Session identifier
+ * @param max_msgs  Maximum number of messages to return
+ */
+cJSON *session_get_history(const char *chat_id, int max_msgs);
+
+/**
+ * Load session history as a JSON array string suitable for LLM messages.
+ * String form of session_get_history() for callers that need text.
  *
  * @param chat_id   Session identifier
  * @param buf       Output buffer (caller allocates)

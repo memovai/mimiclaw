@@ -17,6 +17,9 @@
 #include "llm/llm_proxy.h"
 #include "agent/agent_loop.h"
 #include "memory/memory_store.h"
+#include "memory/profile_store.h"
+#include "memory/mem_level.h"
+#include "memory/event_log.h"
 #include "memory/session_mgr.h"
 #include "gateway/ws_server.h"
 #include "cli/serial_cli.h"
@@ -92,6 +95,11 @@ static void outbound_dispatch_task(void *arg)
             if (ws_err != ESP_OK) {
                 ESP_LOGW(TAG, "WS send failed for %s: %s", msg.chat_id, esp_err_to_name(ws_err));
             }
+        } else if (strcmp(msg.channel, MIMI_CHAN_CLI) == 0) {
+            /* Console-driven turns print the reply between markers so a serial
+               harness can extract it without parsing interleaved log lines. */
+            printf("\n<<<REPLY %s\n%s\n>>>REPLY\n", msg.chat_id, msg.content);
+            fflush(stdout);
         } else if (strcmp(msg.channel, MIMI_CHAN_SYSTEM) == 0) {
             ESP_LOGI(TAG, "System message [%s]: %.128s", msg.chat_id, msg.content);
         } else {
@@ -125,6 +133,8 @@ void app_main(void)
     /* Initialize subsystems */
     ESP_ERROR_CHECK(message_bus_init());
     ESP_ERROR_CHECK(memory_store_init());
+    ESP_ERROR_CHECK(profile_store_init());
+    ESP_ERROR_CHECK(event_log_init());
     ESP_ERROR_CHECK(skill_loader_init());
     ESP_ERROR_CHECK(session_mgr_init());
     ESP_ERROR_CHECK(wifi_manager_init());
@@ -133,6 +143,8 @@ void app_main(void)
     ESP_ERROR_CHECK(feishu_bot_init());
     ESP_ERROR_CHECK(llm_proxy_init());
     ESP_ERROR_CHECK(tool_registry_init());
+    /* After the registry, so the advertised tool list matches the level. */
+    ESP_ERROR_CHECK(mem_level_set(MIMI_MEM_LEVEL));
     ESP_ERROR_CHECK(cron_service_init());
     ESP_ERROR_CHECK(heartbeat_init());
     ESP_ERROR_CHECK(agent_loop_init());
@@ -177,10 +189,12 @@ void app_main(void)
 
         /* Start network-dependent services */
         ESP_ERROR_CHECK(agent_loop_start());
-        ESP_ERROR_CHECK(telegram_bot_start());
-        ESP_ERROR_CHECK(feishu_bot_start());
-        cron_service_start();
-        ESP_ERROR_CHECK(heartbeat_start());
+        if (!MIMI_BENCHMARK_ENABLED) {
+            ESP_ERROR_CHECK(telegram_bot_start());
+            ESP_ERROR_CHECK(feishu_bot_start());
+            cron_service_start();
+            ESP_ERROR_CHECK(heartbeat_start());
+        }
         ESP_ERROR_CHECK(ws_server_start());
 
         ESP_LOGI(TAG, "All services started!");

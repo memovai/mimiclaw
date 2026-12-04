@@ -1,5 +1,7 @@
 #include "heartbeat/heartbeat.h"
 #include "mimi_config.h"
+#include "memory/profile_store.h"
+#include "memory/event_log.h"
 #include "bus/message_bus.h"
 
 #include <stdio.h>
@@ -109,14 +111,34 @@ static bool heartbeat_send(void)
  * An event listener to simplify work of `heartbeat_timer_callback()`.
  * It waits for the signal from `heartbeat_timer_callback` to send heartbeat
  */
-static void heartbeat_send_task(){
-    while(1){
+static void heartbeat_maintenance(void)
+{
+
+    /* Slot memory buffers writes to spare the flash write life, so force a
+       flush here. The threshold flush handles batching within a busy period;
+       this bounds how much can be lost to a power cut when the agent is idle. */
+    if (profile_is_dirty()) {
+        ESP_LOGI(TAG, "flushing %u pending memory changes", (unsigned)profile_dirty_count());
+        profile_flush();
+    }
+
+    /* Decay old events to keep the log bounded, then persist both stores. */
+    size_t collapsed = event_rollup();
+    if (collapsed > 0) {
+        ESP_LOGI(TAG, "event rollup collapsed %u rows", (unsigned)collapsed);
+    }
+    event_flush();
+}
+
+static void heartbeat_send_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
         xEventGroupWaitBits(s_heartbeat_group, HEARTBEAT_SEND_BIT, pdTRUE, pdFALSE, portMAX_DELAY);
+        heartbeat_maintenance();
         heartbeat_send();
     }
 }
-
-/* ── Timer callback ───────────────────────────────────────────── */
 
 static void heartbeat_timer_callback(TimerHandle_t xTimer)
 {
@@ -165,7 +187,7 @@ esp_err_t heartbeat_start(void)
         return ESP_FAIL;
     }
 
-    if(xTaskCreate(heartbeat_send_task, "heartbeat_send", 3 * 1024, NULL, 5, NULL) != pdPASS){
+    if(xTaskCreate(heartbeat_send_task, "heartbeat_send", 8 * 1024, NULL, 5, NULL) != pdPASS){
         ESP_LOGE(TAG, "Failed to start hearbeat send task");
         return ESP_FAIL;
     }

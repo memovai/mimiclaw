@@ -23,3 +23,18 @@ esp_err_t ws_server_send(const char *chat_id, const char *text);
  * Stop the WebSocket server.
  */
 esp_err_t ws_server_stop(void);
+
+/* ── tau-bench episode bridge ──────────────────────────────────────
+ * The laptop holds the tau-bench env; the device is the policy. Episode mode is
+ * armed by an "episode_start" message and runs one episode: the device uses the
+ * supplied wiki as system prompt, emits each tool call as an "action" and blocks
+ * for the matching "observation", and emits its final text as a respond action.
+ */
+#include <stdbool.h>
+bool        ws_episode_active(void);
+const char *ws_episode_wiki(void);
+const char *ws_episode_tools(void);
+const char *ws_episode_chat_id(void);
+esp_err_t   ws_episode_send_action(const char *name, const char *args_json);
+esp_err_t   ws_episode_send_done(void);
+bool        ws_episode_wait_obs(char **content, bool *done, int timeout_ms);

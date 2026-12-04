@@ -31,7 +31,22 @@ MimiClaw turns a tiny ESP32-S3 board into a personal AI assistant. Plug it into 
 
 ![](assets/mimiclaw.png)
 
-You send a message on Telegram. The ESP32-S3 picks it up over WiFi, feeds it into an agent loop — the LLM thinks, calls tools, reads memory — and sends the reply back. Supports both **Anthropic (Claude)** and **OpenAI (GPT)** as providers, switchable at runtime. Everything runs on a single $5 chip with all your data stored locally on flash.
+Telegram, Feishu and WebSocket messages enter the same FreeRTOS agent loop. The ESP32-S3 selects context from flash, calls a remote Anthropic, OpenAI or Gemini model, executes the requested tools and returns the reply. Session history and memory persist on the board. Selected context and tool results travel to the configured model endpoint.
+
+## Benchmarks
+
+These measurements come from the final thesis *Personal Agents on Resource-Constrained Edge Devices* (chapters 3–6). Each row describes its own experiment on ESP32-S3 with 8 MiB PSRAM and remote inference.
+
+| Study | Workload and comparison | Measured result |
+|---|---|---|
+| Full τ-bench | 115 retail and 50 airline tasks, three trials per task per host. The device and laptop ran the same Gemini 3.7 Flash policy. The simulator and database ran on the laptop. | Success per trial was **78.8% on device and 80.4% on laptop**. The paired difference was −1.6 percentage points (95% interval −3.6 to +0.4). All 990 episodes finished. |
+| Adapted PinchBench | 52 tasks, three trials per model. A trial passed at a score of 0.5 or higher. | GPT-5.4 and Gemini 3.7 Flash each passed **38/52** tasks at least once. They passed all three trials on **33/52** and **21/52** respectively. |
+| Local CSV tools | Three selected tasks, three repetitions in each of four conditions. Compare paged reads with streaming operators under the same prompt. | Mean numerical-section correctness rose from **16.1% to 43.5%**. Cumulative request-body bytes fell **42.3%**. Mean reply time did not fall. |
+| Memory selection | 144 questions over nine reconstructed historical conversations, with the same 2 KiB prompt budget. | Query-ranked flat selection answered **48/144** correctly against **12/144** without the query signal. The gain was **25.0 points** (conversation-bootstrap 95% interval 16.7 to 32.6). |
+| Guarded plans | GPT-5.4, 36 held-out tasks, 431 scored runs across four configurations. | Mean calls fell from **8.1 to 5.8** and mean score moved from **0.728 to 0.757**, meeting the prespecified non-inferiority margin. The batching instruction alone accounted for about two thirds of the call reduction. |
+| Packaged Lua skills | Eight device-feasible SkillsBench tasks, three trials per task in each condition. | Packaged libraries solved **20/24** runs, versus **5/24** without a skill, **4/24** with written instructions and **3/24** with model-written scripts. |
+
+See the [benchmark guide](experiments/README.md) for firmware settings, runner commands and the archived τ-bench domain breakdown.
 
 ## Quick Start
 
@@ -236,13 +251,14 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 ## Memory
 
-MimiClaw stores everything as plain text files you can read and edit:
+The default L3 memory configuration ranks profile records against the current query and packs them into a byte budget. The board also keeps recent events, editable Markdown notes and per-chat history. The serial commands `mem_level`, `mem_stat` and `mem_dump` inspect the active configuration and its state.
 
 | File | What it is |
 |------|------------|
 | `SOUL.md` | The bot's personality — edit this to change how it behaves |
 | `USER.md` | Info about you — name, preferences, language |
 | `MEMORY.md` | Long-term memory — things the bot should always remember |
+| `profile.tsv`, `events.tsv` | Structured profile records and dated events |
 | `HEARTBEAT.md` | Task list the bot checks periodically and acts on autonomously |
 | `cron.json` | Scheduled jobs — recurring or one-shot tasks created by the AI |
 | `2026-02-05.md` | Daily notes — what happened today |
@@ -250,7 +266,7 @@ MimiClaw stores everything as plain text files you can read and edit:
 
 ## Tools
 
-MimiClaw supports tool calling for both Anthropic and OpenAI — the LLM can call tools during a conversation and loop until the task is done (ReAct pattern).
+The agent dispatches registered tools locally. File tools support paged reads. CSV operators scan data on flash and return bounded results. Lua skills package instructions and reusable scripts under `spiffs_data/skills/<name>/`. Enable guarded multi-step calls at the serial console with `exp plan=on guards=on`. A failed guard stops the remaining steps and returns the observed result for replanning. Earlier side effects remain applied.
 
 | Tool | Description |
 |------|-------------|
@@ -280,10 +296,10 @@ This turns MimiClaw into a proactive assistant — write tasks to `HEARTBEAT.md`
 - **OTA updates** — flash new firmware over WiFi, no USB needed
 - **Dual-core** — network I/O and AI processing run on separate CPU cores
 - **HTTP proxy** — CONNECT tunnel support for restricted networks
-- **Multi-provider** — supports both Anthropic (Claude) and OpenAI (GPT), switchable at runtime
+- **Multi-provider** — Anthropic, OpenAI and Gemini, switchable at runtime
 - **Cron scheduler** — the AI can schedule its own recurring and one-shot tasks, persisted across reboots
 - **Heartbeat** — periodically checks a task file and prompts the AI to act autonomously
-- **Tool use** — ReAct agent loop with tool calling for both providers
+- **Tool use** — ReAct agent loop with provider-specific tool-call translation
 
 ## For Developers
 

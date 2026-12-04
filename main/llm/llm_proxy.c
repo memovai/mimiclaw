@@ -1,3 +1,4 @@
+#include "experiment_probe.h"
 #include "llm_proxy.h"
 #include "mimi_config.h"
 #include "proxy/http_proxy.h"
@@ -5,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -19,8 +21,14 @@ static const char *TAG = "llm";
 #define LLM_DUMP_CHUNK_BYTES 320
 
 static char s_api_key[LLM_API_KEY_MAX_LEN] = {0};
+static float s_temperature = -1.0f;   /* <0: provider default */
 static char s_model[LLM_MODEL_MAX_LEN] = MIMI_LLM_DEFAULT_MODEL;
 static char s_provider[16] = MIMI_LLM_PROVIDER_DEFAULT;
+/* OpenAI-compatible endpoint override (for Gemini/other OpenAI-compat APIs).
+   host: bare hostname; url: full https URL; path: request path for proxy mode. */
+static char s_oai_host[80] = "api.openai.com";
+static char s_oai_url[160]  = "https://api.openai.com/v1/chat/completions";
+static char s_oai_path[80]  = "/v1/chat/completions";
 
 static void llm_log_payload(const char *label, const char *payload)
 {
@@ -87,10 +95,19 @@ typedef struct {
     char *data;
     size_t len;
     size_t cap;
+    /* E2 latency decomposition (direct path only; proxy path leaves these 0) */
+    int64_t t_connected;   /* TCP+TLS established (ON_CONNECTED)   */
+    int64_t t_first_hdr;   /* first response header ~ TTFB (ON_HEADER) */
+    int64_t t_first_data;  /* first body byte (ON_DATA)           */
+    int64_t t_finish;      /* transfer complete (ON_FINISH)       */
+    int64_t t_sent;        /* request fully written (proxy path)  */
 } resp_buf_t;
 
 static esp_err_t resp_buf_init(resp_buf_t *rb, size_t initial_cap)
 {
+    /* Zero the phase timestamps too: a stack resp_buf_t otherwise carries
+       garbage into the latency log lines. */
+    memset(rb, 0, sizeof(*rb));
     rb->data = heap_caps_calloc(1, initial_cap, MALLOC_CAP_SPIRAM);
     if (!rb->data) return ESP_ERR_NO_MEM;
     rb->len = 0;
@@ -171,38 +188,96 @@ static void resp_buf_decode_chunked(resp_buf_t *rb)
 
 /* ── HTTP event handler (for esp_http_client direct path) ─────── */
 
+/* Persistent keep-alive client for the direct path. Reused across the tool
+ * iterations of a turn so the TLS handshake is paid once per turn, not once
+ * per LLM call. s_rb is the response accumulator for the current perform()
+ * (the client's user_data is fixed at init, but the target changes per call). */
+static esp_http_client_handle_t s_client = NULL;
+static resp_buf_t *s_rb = NULL;
+
 static esp_err_t http_event_handler(esp_http_client_event_t *evt)
 {
-    resp_buf_t *rb = (resp_buf_t *)evt->user_data;
-    if (evt->event_id == HTTP_EVENT_ON_DATA) {
-        resp_buf_append(rb, (const char *)evt->data, evt->data_len);
+    resp_buf_t *rb = s_rb;
+    if (!rb) return ESP_OK;
+    switch (evt->event_id) {
+        case HTTP_EVENT_ON_CONNECTED:
+            if (rb && !rb->t_connected) rb->t_connected = esp_timer_get_time();
+            break;
+        case HTTP_EVENT_ON_HEADER:
+            if (rb && !rb->t_first_hdr) rb->t_first_hdr = esp_timer_get_time();
+            break;
+        case HTTP_EVENT_ON_DATA:
+            if (rb && !rb->t_first_data) rb->t_first_data = esp_timer_get_time();
+            resp_buf_append(rb, (const char *)evt->data, evt->data_len);
+            break;
+        case HTTP_EVENT_ON_FINISH:
+            if (rb) rb->t_finish = esp_timer_get_time();
+            break;
+        default:
+            break;
     }
     return ESP_OK;
 }
 
 /* ── Provider helpers ──────────────────────────────────────────── */
 
+static bool provider_is_gemini(void)
+{
+    return strcmp(s_provider, "gemini") == 0;
+}
+
+/* Gemini is served over an OpenAI-compatible surface, so it shares the whole
+   request and response format and differs only in host, path, and key. */
 static bool provider_is_openai(void)
 {
-    return strcmp(s_provider, "openai") == 0;
+    return strcmp(s_provider, "openai") == 0 || provider_is_gemini();
 }
+
+/* Both transports read the endpoint from these, so calling a second endpoint
+   means redirecting them for the duration of the call. The agent loop is the
+   only caller and it is single-threaded, so an override held across one request
+   is contained; it is set and cleared inside llm_embed and nowhere else. */
+static const char *s_url_override;
+static const char *s_path_override;
 
 static const char *llm_api_url(void)
 {
-    return provider_is_openai() ? MIMI_OPENAI_API_URL : MIMI_LLM_API_URL;
+    /* The configurable OpenAI endpoint is how the benchmark arms point at
+       different providers; the override is how the embedding call reaches a
+       second path on the same host. Both are needed. */
+    if (s_url_override) return s_url_override;
+    if (provider_is_gemini()) return MIMI_GEMINI_API_URL;
+    return provider_is_openai() ? s_oai_url : MIMI_LLM_API_URL;
 }
 
 static const char *llm_api_host(void)
 {
-    return provider_is_openai() ? "api.openai.com" : "api.anthropic.com";
+    if (provider_is_gemini()) return MIMI_GEMINI_API_HOST;
+    return provider_is_openai() ? s_oai_host : "api.anthropic.com";
 }
 
 static const char *llm_api_path(void)
 {
-    return provider_is_openai() ? "/v1/chat/completions" : "/v1/messages";
+    if (s_path_override) return s_path_override;
+    if (provider_is_gemini()) return MIMI_GEMINI_API_PATH;
+    return provider_is_openai() ? s_oai_path : "/v1/messages";
 }
 
 /* ── Init ─────────────────────────────────────────────────────── */
+
+const char *llm_model_name(void)    { return s_model; }
+const char *llm_provider_name(void) { return s_provider; }
+
+/* Below zero leaves the field out and takes the provider default. */
+void llm_proxy_set_temperature(float t)
+{
+    s_temperature = t;
+}
+
+float llm_proxy_temperature(void)
+{
+    return s_temperature;
+}
 
 esp_err_t llm_proxy_init(void)
 {
@@ -235,6 +310,19 @@ esp_err_t llm_proxy_init(void)
         if (nvs_get_str(nvs, MIMI_NVS_KEY_PROVIDER, provider_tmp, &len) == ESP_OK && provider_tmp[0]) {
             safe_copy(s_provider, sizeof(s_provider), provider_tmp);
         }
+        char oai_url[160] = {0}; len = sizeof(oai_url);
+        if (nvs_get_str(nvs, "oai_url", oai_url, &len) == ESP_OK && oai_url[0]) {
+            safe_copy(s_oai_url, sizeof(s_oai_url), oai_url);
+            /* derive host and path from the url */
+            const char *h = strstr(oai_url, "://");
+            h = h ? h + 3 : oai_url;
+            const char *slash = strchr(h, '/');
+            if (slash) {
+                size_t hl = slash - h;
+                if (hl < sizeof(s_oai_host)) { memcpy(s_oai_host, h, hl); s_oai_host[hl] = 0; }
+                safe_copy(s_oai_path, sizeof(s_oai_path), slash);
+            }
+        }
         nvs_close(nvs);
     }
 
@@ -246,40 +334,82 @@ esp_err_t llm_proxy_init(void)
     return ESP_OK;
 }
 
-/* ── Direct path: esp_http_client ───────────────────────────── */
+/* ── Direct path: persistent keep-alive esp_http_client ──────── */
 
-static esp_err_t llm_http_direct(const char *post_data, resp_buf_t *rb, int *out_status)
+static esp_err_t ensure_client(void)
 {
+    if (s_client) return ESP_OK;
+
     esp_http_client_config_t config = {
         .url = llm_api_url(),
         .event_handler = http_event_handler,
-        .user_data = rb,
         .timeout_ms = 120 * 1000,
         .buffer_size = 4096,
         .buffer_size_tx = 4096,
         .crt_bundle_attach = esp_crt_bundle_attach,
+        .keep_alive_enable = true,
     };
 
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (!client) return ESP_FAIL;
+    s_client = esp_http_client_init(&config);
+    if (!s_client) return ESP_FAIL;
 
-    esp_http_client_set_method(client, HTTP_METHOD_POST);
-    esp_http_client_set_header(client, "Content-Type", "application/json");
+    /* Headers are stable for the life of the connection (endpoint + creds). */
+    esp_http_client_set_method(s_client, HTTP_METHOD_POST);
+    esp_http_client_set_header(s_client, "Content-Type", "application/json");
     if (provider_is_openai()) {
         if (s_api_key[0]) {
             char auth[LLM_API_KEY_MAX_LEN + 16];
             snprintf(auth, sizeof(auth), "Bearer %s", s_api_key);
-            esp_http_client_set_header(client, "Authorization", auth);
+            esp_http_client_set_header(s_client, "Authorization", auth);
         }
     } else {
-        esp_http_client_set_header(client, "x-api-key", s_api_key);
-        esp_http_client_set_header(client, "anthropic-version", MIMI_LLM_API_VERSION);
+        esp_http_client_set_header(s_client, "x-api-key", s_api_key);
+        esp_http_client_set_header(s_client, "anthropic-version", MIMI_LLM_API_VERSION);
     }
-    esp_http_client_set_post_field(client, post_data, strlen(post_data));
+    return ESP_OK;
+}
 
-    esp_err_t err = esp_http_client_perform(client);
-    *out_status = esp_http_client_get_status_code(client);
-    esp_http_client_cleanup(client);
+/* Close the persistent connection. Call at the end of a turn, and whenever
+ * the endpoint or credentials change. Safe when no client exists. */
+void llm_proxy_close_connection(void)
+{
+    if (s_client) {
+        esp_http_client_close(s_client);
+        esp_http_client_cleanup(s_client);
+        s_client = NULL;
+        ESP_LOGD(TAG, "LLM connection closed");
+    }
+}
+
+static esp_err_t llm_http_direct(const char *post_data, resp_buf_t *rb, int *out_status)
+{
+    esp_err_t err = ensure_client();
+    if (err != ESP_OK) return err;
+
+    /* A keep-alive socket left idle since the previous iteration (e.g. across
+     * a long tool call) may have been dropped by the server. Try once on the
+     * reused connection; on transport failure, rebuild and retry once. */
+    err = ESP_FAIL;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        rb->len = 0;
+        if (rb->data) rb->data[0] = '\0';
+
+        esp_http_client_set_post_field(s_client, post_data, strlen(post_data));
+        s_rb = rb;
+        err = esp_http_client_perform(s_client);
+        s_rb = NULL;
+
+        if (err == ESP_OK) break;
+
+        ESP_LOGW(TAG, "perform failed (%s); connection dropped (attempt %d/2)",
+                 esp_err_to_name(err), attempt + 1);
+        llm_proxy_close_connection();
+        if (attempt + 1 < 2 && ensure_client() != ESP_OK) return ESP_FAIL;
+    }
+
+    if (err == ESP_OK) {
+        *out_status = esp_http_client_get_status_code(s_client);
+    }
     return err;
 }
 
@@ -289,6 +419,7 @@ static esp_err_t llm_http_via_proxy(const char *post_data, resp_buf_t *rb, int *
 {
     proxy_conn_t *conn = proxy_conn_open(llm_api_host(), 443, 30000);
     if (!conn) return ESP_ERR_HTTP_CONNECT;
+    rb->t_connected = esp_timer_get_time();   /* TCP + CONNECT tunnel + TLS */
 
     int body_len = strlen(post_data);
     char header[1024];
@@ -319,14 +450,17 @@ static esp_err_t llm_http_via_proxy(const char *post_data, resp_buf_t *rb, int *
         proxy_conn_close(conn);
         return ESP_ERR_HTTP_WRITE_DATA;
     }
+    rb->t_sent = esp_timer_get_time();
 
     /* Read full response into buffer */
     char tmp[4096];
     while (1) {
         int n = proxy_conn_read(conn, tmp, sizeof(tmp), 120000);
         if (n <= 0) break;
+        if (!rb->t_first_data) rb->t_first_data = esp_timer_get_time();
         if (resp_buf_append(rb, tmp, n) != ESP_OK) break;
     }
+    rb->t_finish = esp_timer_get_time();
     proxy_conn_close(conn);
 
     /* Parse status line */
@@ -336,7 +470,14 @@ static esp_err_t llm_http_via_proxy(const char *post_data, resp_buf_t *rb, int *
         if (sp) *out_status = atoi(sp + 1);
     }
 
-    /* Strip HTTP headers, keep body only */
+    /* Strip HTTP headers, keep body only. A tunnel that opens and returns
+       nothing leaves rb->data unallocated, and this dereferenced it: the status
+       parse above guards on rb->len and this did not. The embedding calls were
+       the first to reach that path, through a proxy that was no longer
+       answering, and the device panicked instead of reporting a failed call. */
+    if (!rb->data || rb->len == 0) {
+        return *out_status ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+    }
     char *body = strstr(rb->data, "\r\n\r\n");
     if (body) {
         body += 4;
@@ -361,6 +502,75 @@ static esp_err_t llm_http_call(const char *post_data, resp_buf_t *rb, int *out_s
     } else {
         return llm_http_direct(post_data, rb, out_status);
     }
+}
+
+/* One embedding, quantised to int8 as the store keeps them. Magnitudes cancel
+   in the dot product because both sides are quantised the same way, so only the
+   ordering matters and the largest component sets the scale. */
+esp_err_t llm_embed(const char *text, int8_t *out, size_t dim)
+{
+    if (!text || !out || dim == 0) return ESP_ERR_INVALID_ARG;
+    if (strcmp(s_provider, "openai") || strcmp(s_oai_host, "api.openai.com"))
+        return ESP_ERR_NOT_SUPPORTED;
+    if (s_api_key[0] == '\0') return ESP_ERR_INVALID_STATE;
+
+    cJSON *body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "model", MIMI_EMBED_MODEL);
+    cJSON_AddStringToObject(body, "input", text);
+    cJSON_AddNumberToObject(body, "dimensions", (double)dim);
+    char *post = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    if (!post) return ESP_ERR_NO_MEM;
+
+    resp_buf_t rb = {0};
+    if (resp_buf_init(&rb, 4096) != ESP_OK) {
+        free(post);
+        return ESP_ERR_NO_MEM;
+    }
+    int status = 0;
+    llm_proxy_close_connection();
+    s_url_override  = MIMI_OPENAI_EMBED_URL;
+    s_path_override = MIMI_OPENAI_EMBED_PATH;
+    esp_err_t err = llm_http_call(post, &rb, &status);
+    llm_proxy_close_connection();
+    s_url_override  = NULL;
+    s_path_override = NULL;
+    free(post);
+
+    if (err != ESP_OK || status < 200 || status >= 300) {
+        ESP_LOGW(TAG, "embedding call failed: err=%d status=%d", (int)err, status);
+        free(rb.data);
+        return err != ESP_OK ? err : ESP_FAIL;
+    }
+
+    cJSON *root = cJSON_Parse(rb.data ? rb.data : "");
+    free(rb.data);
+    if (!root) return ESP_ERR_INVALID_RESPONSE;
+
+    cJSON *arr = cJSON_GetObjectItem(root, "data");
+    cJSON *first = arr ? cJSON_GetArrayItem(arr, 0) : NULL;
+    cJSON *vec = first ? cJSON_GetObjectItem(first, "embedding") : NULL;
+    if (!cJSON_IsArray(vec) || (size_t)cJSON_GetArraySize(vec) != dim) {
+        ESP_LOGW(TAG, "embedding response has %d values, wanted %u",
+                 vec ? cJSON_GetArraySize(vec) : -1, (unsigned)dim);
+        cJSON_Delete(root);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    double peak = 0.0;
+    for (size_t i = 0; i < dim; i++) {
+        double v = cJSON_GetArrayItem(vec, (int)i)->valuedouble;
+        if (v < 0) v = -v;
+        if (v > peak) peak = v;
+    }
+    if (peak == 0.0) peak = 1.0;
+    for (size_t i = 0; i < dim; i++) {
+        double v = cJSON_GetArrayItem(vec, (int)i)->valuedouble / peak * 127.0;
+        int q = (int)(v < 0 ? v - 0.5 : v + 0.5);
+        out[i] = (int8_t)(q > 127 ? 127 : (q < -127 ? -127 : q));
+    }
+    cJSON_Delete(root);
+    return ESP_OK;
 }
 
 static cJSON *convert_tools_openai(const char *tools_json)
@@ -470,6 +680,17 @@ static cJSON *convert_messages_openai(const char *system_prompt, cJSON *messages
                         }
                     }
                     cJSON_AddItemToObject(tc, "function", func);
+                    /* Echo the Gemini 3.x thought_signature back, or the next
+                       request with tools is rejected with a 400. */
+                    cJSON *sig = cJSON_GetObjectItem(block, "thought_signature");
+                    if (sig && cJSON_IsString(sig)) {
+                        cJSON *extra = cJSON_CreateObject();
+                        cJSON *ggl = cJSON_CreateObject();
+                        cJSON_AddStringToObject(ggl, "thought_signature",
+                                                sig->valuestring);
+                        cJSON_AddItemToObject(extra, "google", ggl);
+                        cJSON_AddItemToObject(tc, "extra_content", extra);
+                    }
                     cJSON_AddItemToArray(tool_calls, tc);
                 }
             }
@@ -542,17 +763,65 @@ void llm_response_free(llm_response_t *resp)
     for (int i = 0; i < resp->call_count; i++) {
         free(resp->calls[i].input);
         resp->calls[i].input = NULL;
+        free(resp->calls[i].thought_signature);
+        resp->calls[i].thought_signature = NULL;
     }
     resp->call_count = 0;
     resp->tool_use = false;
 }
 
-esp_err_t llm_chat_tools(const char *system_prompt,
+/* tau-full instrumentation (log only): one machine-readable line per model
+   call. All phase times are in ms from the request start (t_start, just before
+   the connection is opened); -1 marks a phase that was not observed. Tokens
+   come from the response `usage` object; reasoning_tokens is taken from
+   completion_tokens_details when the provider reports it, else -1 (Gemini's
+   OpenAI-compatible surface reports it only as total - prompt - completion). */
+typedef struct {
+    int prompt, completion, reasoning, total;
+} llm_usage_t;
+
+static void llm_usage_parse(cJSON *root, llm_usage_t *u)
+{
+    u->prompt = u->completion = u->reasoning = u->total = -1;
+    cJSON *usage = root ? cJSON_GetObjectItem(root, "usage") : NULL;
+    if (!usage) return;
+    cJSON *v;
+    if ((v = cJSON_GetObjectItem(usage, "prompt_tokens")) && cJSON_IsNumber(v)) u->prompt = v->valueint;
+    else if ((v = cJSON_GetObjectItem(usage, "input_tokens")) && cJSON_IsNumber(v)) u->prompt = v->valueint;
+    if ((v = cJSON_GetObjectItem(usage, "completion_tokens")) && cJSON_IsNumber(v)) u->completion = v->valueint;
+    else if ((v = cJSON_GetObjectItem(usage, "output_tokens")) && cJSON_IsNumber(v)) u->completion = v->valueint;
+    if ((v = cJSON_GetObjectItem(usage, "total_tokens")) && cJSON_IsNumber(v)) u->total = v->valueint;
+    cJSON *d = cJSON_GetObjectItem(usage, "completion_tokens_details");
+    if (d && (v = cJSON_GetObjectItem(d, "reasoning_tokens")) && cJSON_IsNumber(v)) u->reasoning = v->valueint;
+}
+
+static void llm_stats_log(int64_t t_entry, int64_t t_start, int64_t t_end_http,
+                          const resp_buf_t *rb, unsigned up, unsigned down, int status,
+                          const llm_usage_t *u)
+{
+    int64_t now = esp_timer_get_time();
+#define REL(t) ((t) ? ((t) - t_start) / 1000 : -1LL)
+    int64_t ttfb = rb->t_first_hdr ? REL(rb->t_first_hdr) : REL(rb->t_first_data);
+    int64_t first_body = rb->t_first_data ? rb->t_first_data : rb->t_first_hdr;
+    int64_t transfer = (first_body && rb->t_finish) ? (rb->t_finish - first_body) / 1000 : -1LL;
+    ESP_LOGI(TAG, "LLM stats: call_ms=%lld connect_ms=%lld sent_ms=%lld ttfb_ms=%lld "
+             "transfer_ms=%lld build_ms=%lld parse_ms=%lld up_B=%u down_B=%u status=%d "
+             "prompt_tokens=%d completion_tokens=%d reasoning_tokens=%d total_tokens=%d t_us=%lld",
+             (t_end_http - t_start) / 1000, REL(rb->t_connected), REL(rb->t_sent), ttfb,
+             transfer, (t_start - t_entry) / 1000, (now - t_end_http) / 1000,
+             up, down, status, u->prompt, u->completion, u->reasoning, u->total,
+             (long long)t_start);
+#undef REL
+}
+
+static esp_err_t llm_chat_tools_impl(const char *system_prompt,
                          cJSON *messages,
                          const char *tools_json,
                          llm_response_t *resp)
 {
     memset(resp, 0, sizeof(*resp));
+    const int64_t t_entry = esp_timer_get_time();
+    llm_usage_t usage = { -1, -1, -1, -1 };
 
     if (s_api_key[0] == '\0') return ESP_ERR_INVALID_STATE;
 
@@ -563,6 +832,14 @@ esp_err_t llm_chat_tools(const char *system_prompt,
         cJSON_AddNumberToObject(body, "max_completion_tokens", MIMI_LLM_MAX_TOKENS);
     } else {
         cJSON_AddNumberToObject(body, "max_tokens", MIMI_LLM_MAX_TOKENS);
+    }
+    /* Left unset, the request takes the provider default, which is 1.0 for the
+       OpenAI models. Extraction is a sampled generation like any other, so the
+       same conversation stored between 69 and 92 facts across runs, and a
+       measured difference of that size swamps anything an experiment is trying
+       to see. Pinning it makes a run repeatable. */
+    if (s_temperature >= 0.0f) {
+        cJSON_AddNumberToObject(body, "temperature", s_temperature);
     }
 
     if (provider_is_openai()) {
@@ -579,9 +856,10 @@ esp_err_t llm_chat_tools(const char *system_prompt,
     } else {
         cJSON_AddStringToObject(body, "system", system_prompt);
 
-        /* Deep-copy messages so caller keeps ownership */
-        cJSON *msgs_copy = cJSON_Duplicate(messages, 1);
-        cJSON_AddItemToObject(body, "messages", msgs_copy);
+        /* Attach by reference: printing walks the caller's array, while
+           deleting body frees only the reference node, so the caller keeps
+           ownership without a deep copy of the whole history. */
+        cJSON_AddItemReferenceToObject(body, "messages", messages);
 
         /* Add tools array if provided */
         if (tools_json) {
@@ -596,8 +874,9 @@ esp_err_t llm_chat_tools(const char *system_prompt,
     cJSON_Delete(body);
     if (!post_data) return ESP_ERR_NO_MEM;
 
+    unsigned up_bytes = (unsigned)strlen(post_data);
     ESP_LOGI(TAG, "Calling LLM API with tools (provider: %s, model: %s, body: %d bytes)",
-             s_provider, s_model, (int)strlen(post_data));
+             s_provider, s_model, (int)up_bytes);
     llm_log_payload("LLM tools request", post_data);
 
     /* HTTP call */
@@ -607,13 +886,29 @@ esp_err_t llm_chat_tools(const char *system_prompt,
         return ESP_ERR_NO_MEM;
     }
 
+    resource_mark("json_serialized");
     int status = 0;
+    int64_t t_start = esp_timer_get_time();
     esp_err_t err = llm_http_call(post_data, &rb, &status);
+    const int64_t t_end_http = esp_timer_get_time();
+    const unsigned down_bytes = (unsigned)rb.len;
+    int64_t call_ms = (t_end_http - t_start) / 1000;
+    resource_mark("http_completed");
+    /* E2: one machine-readable line per LLM call for latency/byte decomposition */
+    ESP_LOGI(TAG, "LLM call: %lld ms, status %d, %u B up, %u B down",
+             call_ms, status, up_bytes, (unsigned)rb.len);
+    if (rb.t_connected && rb.t_first_hdr) {
+        ESP_LOGI(TAG, "LLM phases: connect %lld ms, ttfb %lld ms, transfer %lld ms",
+                 (rb.t_connected - t_start) / 1000,
+                 (rb.t_first_hdr - rb.t_connected) / 1000,
+                 (rb.t_finish ? (rb.t_finish - rb.t_first_data) / 1000 : 0));
+    }
     free(post_data);
 
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "HTTP request failed: %s", esp_err_to_name(err));
         llm_log_payload("LLM tools partial response", rb.data);
+        llm_stats_log(t_entry, t_start, t_end_http, &rb, up_bytes, down_bytes, status, &usage);
         resp_buf_free(&rb);
         return err;
     }
@@ -622,18 +917,22 @@ esp_err_t llm_chat_tools(const char *system_prompt,
 
     if (status != 200) {
         ESP_LOGE(TAG, "API error %d: %.500s", status, rb.data ? rb.data : "");
+        llm_stats_log(t_entry, t_start, t_end_http, &rb, up_bytes, down_bytes, status, &usage);
         resp_buf_free(&rb);
         return ESP_FAIL;
     }
 
     /* Parse full JSON response */
     cJSON *root = cJSON_Parse(rb.data);
+    resp_buf_t rb_times = rb;   /* timestamps only; data freed below */
     resp_buf_free(&rb);
 
     if (!root) {
         ESP_LOGE(TAG, "Failed to parse API response JSON");
+        llm_stats_log(t_entry, t_start, t_end_http, &rb_times, up_bytes, down_bytes, status, &usage);
         return ESP_FAIL;
     }
+    llm_usage_parse(root, &usage);
 
     if (provider_is_openai()) {
         cJSON *choices = cJSON_GetObjectItem(root, "choices");
@@ -642,6 +941,10 @@ esp_err_t llm_chat_tools(const char *system_prompt,
             cJSON *finish = cJSON_GetObjectItem(choice0, "finish_reason");
             if (finish && cJSON_IsString(finish)) {
                 resp->tool_use = (strcmp(finish->valuestring, "tool_calls") == 0);
+                resp->truncated = (strcmp(finish->valuestring, "length") == 0);
+                if (resp->truncated) {
+                    ESP_LOGW(TAG, "completion cut off by the output token cap (%d)", MIMI_LLM_MAX_TOKENS);
+                }
             }
 
             cJSON *message = cJSON_GetObjectItem(choice0, "message");
@@ -679,6 +982,14 @@ esp_err_t llm_chat_tools(const char *system_prompt,
                                     call->input_len = strlen(call->input);
                                 }
                             }
+                        }
+                        /* Gemini 3.x returns a thought_signature that must be
+                         * echoed back on the next request or tools break (400). */
+                        cJSON *extra = cJSON_GetObjectItem(tc, "extra_content");
+                        cJSON *ggl = extra ? cJSON_GetObjectItem(extra, "google") : NULL;
+                        cJSON *sig = ggl ? cJSON_GetObjectItem(ggl, "thought_signature") : NULL;
+                        if (sig && cJSON_IsString(sig)) {
+                            call->thought_signature = strdup(sig->valuestring);
                         }
                         resp->call_count++;
                     }
@@ -761,6 +1072,7 @@ esp_err_t llm_chat_tools(const char *system_prompt,
     }
 
     cJSON_Delete(root);
+    llm_stats_log(t_entry, t_start, t_end_http, &rb_times, up_bytes, down_bytes, status, &usage);
 
     ESP_LOGI(TAG, "Response: %d bytes text, %d tool calls, stop=%s",
              (int)resp->text_len, resp->call_count,
@@ -780,6 +1092,7 @@ esp_err_t llm_set_api_key(const char *api_key)
     nvs_close(nvs);
 
     safe_copy(s_api_key, sizeof(s_api_key), api_key);
+    llm_proxy_close_connection();  /* auth header changed; rebuild on next call */
     ESP_LOGI(TAG, "API key saved");
     return ESP_OK;
 }
@@ -797,6 +1110,26 @@ esp_err_t llm_set_model(const char *model)
     return ESP_OK;
 }
 
+esp_err_t llm_set_openai_url(const char *url)
+{
+    nvs_handle_t nvs;
+    ESP_ERROR_CHECK(nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs));
+    ESP_ERROR_CHECK(nvs_set_str(nvs, "oai_url", url));
+    ESP_ERROR_CHECK(nvs_commit(nvs));
+    nvs_close(nvs);
+    safe_copy(s_oai_url, sizeof(s_oai_url), url);
+    llm_proxy_close_connection();
+    const char *h = strstr(url, "://"); h = h ? h + 3 : url;
+    const char *slash = strchr(h, '/');
+    if (slash) {
+        size_t hl = slash - h;
+        if (hl < sizeof(s_oai_host)) { memcpy(s_oai_host, h, hl); s_oai_host[hl] = 0; }
+        safe_copy(s_oai_path, sizeof(s_oai_path), slash);
+    }
+    ESP_LOGI(TAG, "OpenAI base URL set: %s (host %s)", s_oai_url, s_oai_host);
+    return ESP_OK;
+}
+
 esp_err_t llm_set_provider(const char *provider)
 {
     nvs_handle_t nvs;
@@ -806,6 +1139,17 @@ esp_err_t llm_set_provider(const char *provider)
     nvs_close(nvs);
 
     safe_copy(s_provider, sizeof(s_provider), provider);
+    llm_proxy_close_connection();  /* endpoint + auth scheme changed; rebuild */
     ESP_LOGI(TAG, "Provider set to: %s", s_provider);
     return ESP_OK;
+}
+
+esp_err_t llm_chat_tools(const char *system_prompt,
+                         cJSON *messages,
+                         const char *tools_json,
+                         llm_response_t *resp)
+{
+ resource_begin("llm_json_tls_response");
+ esp_err_t e=llm_chat_tools_impl(system_prompt,messages,tools_json,resp);
+ resource_end(e);return e;
 }

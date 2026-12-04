@@ -1,5 +1,7 @@
 # MimiClaw vs Nanobot — Feature Gap Tracker
 
+Historical comparison from before the thesis integration. The current firmware includes file tools, profile memory, scripted skills, scheduled jobs and Feishu. See the [runtime description](ARCHITECTURE.md#thesis-runtime) and [benchmark guide](../experiments/README.md) for the integrated implementation.
+
 > Comparing against `nanobot/` reference implementation. Tracks features MimiClaw has not yet aligned with.
 > Priority: P0 = Core missing, P1 = Important enhancement, P2 = Nice to have
 

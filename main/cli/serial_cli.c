@@ -1,9 +1,17 @@
+#include "experiment_probe.h"
 #include "serial_cli.h"
 #include "mimi_config.h"
+#include "memory/mem_level.h"
+#include "agent/context_builder.h"
+#include "agent/agent_loop.h"
+#include "bus/message_bus.h"
+#include "memory/profile_store.h"
+#include "memory/event_log.h"
 #include "wifi/wifi_manager.h"
 #include "channels/telegram/telegram_bot.h"
 #include "channels/feishu/feishu_bot.h"
 #include "llm/llm_proxy.h"
+#include "esp_timer.h"
 #include "memory/memory_store.h"
 #include "memory/session_mgr.h"
 #include "proxy/http_proxy.h"
@@ -14,21 +22,102 @@
 #include "skills/skill_loader.h"
 
 #include <string.h>
+#include <sys/stat.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <ctype.h>
 #include <dirent.h>
 #include "esp_log.h"
 #include "esp_console.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
+#include "mbedtls/base64.h"
+#include "esp_spiffs.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "argtable3/argtable3.h"
+#include "cJSON.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 
 static const char *TAG = "cli";
+
+#ifdef MIMI_MEMORY_EXPERIMENTS
+static int cmd_mem_import(int argc, char **argv)
+{
+    (void)argc;(void)argv;
+    FILE *f=fopen("/spiffs/mechanism-store.json","r"); if(!f) return 1;
+    fseek(f,0,SEEK_END);long len=ftell(f);rewind(f);
+    if(len<2 || len>131072){fclose(f);return 1;}
+    char *text=heap_caps_calloc(1,(size_t)len+1,MALLOC_CAP_SPIRAM);if(!text){fclose(f);return 2;}
+    size_t got=fread(text,1,(size_t)len,f);fclose(f);
+    cJSON *root=got==(size_t)len?cJSON_Parse(text):NULL;free(text);if(!root)return 1;
+    cJSON *facts=cJSON_GetObjectItem(root,"facts");int count=cJSON_GetArraySize(facts);
+    if(count<1||count>PROFILE_MAX_SLOTS){cJSON_Delete(root);return 1;}
+    int rc=profile_clear(); cJSON *item;
+    cJSON_ArrayForEach(item,facts){
+        const char *key=cJSON_GetStringValue(cJSON_GetObjectItem(item,"key"));
+        const char *value=cJSON_GetStringValue(cJSON_GetObjectItem(item,"value"));
+        if(!key||!value||strlen(key)>=PROFILE_KEY_MAX||strlen(value)>=PROFILE_VAL_MAX){rc=1;break;}
+        if(profile_set(key,value)!=ESP_OK){rc=1;break;}
+    }
+    if(!rc)rc=profile_flush();
+    if(!rc){profile_store_deinit();rc=profile_store_init();}
+    printf("IMPORT rc=%d count=%u expected=%d\n",rc,(unsigned)profile_count(),count);
+    cJSON_Delete(root);return rc;
+}
+
+static int cmd_mem_measure(int argc, char **argv)
+{
+    if (argc < 3 || argc > 4) return 1;
+    unsigned budget = (unsigned)atoi(argv[2]);
+    if (budget < 32 || budget > 65536) return 1;
+    char *buf = heap_caps_calloc(1, budget + 1, MALLOC_CAP_SPIRAM);
+    if (!buf) return 2;
+    int64_t t0 = esp_timer_get_time();
+    size_t n = 0;
+    if (!strcmp(argv[1], "lexical")) {
+        n = profile_eval_render(buf, budget + 1, budget, argc > 3 ? argv[3] : "");
+    } else if (!strcmp(argv[1], "recent_tail") || !strcmp(argv[1], "no_query") ||
+               !strcmp(argv[1], "query_flat") || !strcmp(argv[1], "query_group")) {
+        int mode=!strcmp(argv[1], "recent_tail") ? 0 : !strcmp(argv[1], "no_query") ? 1 : !strcmp(argv[1], "query_flat") ? 2 : 3;
+        n=profile_mechanism_render(buf,budget+1,budget,argc>3?argv[3]:"",mode);
+    } else if (!strcmp(argv[1], "notes")) {
+        memory_read_long_term_tail(buf, budget + 1);
+        n = strlen(buf);
+    } else if (!strcmp(argv[1], "all")) {
+        n = profile_each(buf, budget + 1);
+    } else { free(buf); return 1; }
+    int64_t elapsed = esp_timer_get_time() - t0;
+    cJSON *r = cJSON_CreateObject();
+    if (!r) { free(buf); return 2; }
+    cJSON_AddNumberToObject(r, "bytes", n);
+    cJSON_AddNumberToObject(r, "budget", budget);
+    cJSON_AddNumberToObject(r, "device_us", elapsed);
+    cJSON_AddStringToObject(r, "mode", argv[1]);
+    cJSON_AddStringToObject(r, "text", buf);
+    char *json = cJSON_PrintUnformatted(r);
+    if (json) printf("MEASURE %s\nMEASURE_END\n", json);
+    int rc = json ? 0 : 2;
+    free(json); cJSON_Delete(r); free(buf);
+    return rc;
+}
+
+static int cmd_mem_bench(int argc, char **argv)
+{
+    if (argc != 6 || (strcmp(argv[3], "lexical") && strcmp(argv[3], "vector")) ||
+        (strcmp(argv[4], "flat") && strcmp(argv[4], "grouped"))) {
+        printf("usage: mem_bench N budget lexical|vector flat|grouped repeats\n");
+        return 1;
+    }
+    int rc = profile_bench_run((unsigned)atoi(argv[1]), (unsigned)atoi(argv[2]),
+                              !strcmp(argv[3], "vector"), !strcmp(argv[4], "grouped"),
+                              (unsigned)atoi(argv[5]));
+    printf("BENCH_END rc=%d\n", rc);
+    return rc;
+}
+#endif
 
 /* --- wifi_set command --- */
 static struct {
@@ -172,6 +261,233 @@ static int cmd_set_model_provider(int argc, char **argv)
 }
 
 /* --- memory_read command --- */
+
+/* --- cat: print a SPIFFS file (for benchmark result retrieval) --- */
+static struct { struct arg_str *path; struct arg_end *end; } cat_args;
+static int cmd_cat(int argc, char **argv) {
+    int nerr = arg_parse(argc, argv, (void**)&cat_args);
+    if (nerr) { arg_print_errors(stderr, cat_args.end, argv[0]); return 1; }
+    FILE *fp = fopen(cat_args.path->sval[0], "r");
+    if (!fp) { printf("CAT_ERR: not found\n"); return 0; }
+    printf("CAT_BEGIN %s\n", cat_args.path->sval[0]);
+    char buf[512]; size_t r;
+    while ((r = fread(buf, 1, sizeof(buf)-1, fp)) > 0) { buf[r]='\0'; printf("%s", buf); }
+    fclose(fp);
+    printf("\nCAT_END\n");
+    return 0;
+}
+
+
+/* catb <path> <offset> <len>: one window of a file, base64-encoded, with the file's
+   total size, so the harness can read back outputs of any size in verified pieces
+   (a single cat of more than ~32 KB does not survive the console reliably). */
+static struct { struct arg_str *path; struct arg_int *offset; struct arg_int *len; struct arg_end *end; } catb_args;
+static int cmd_catb(int argc, char **argv) {
+    int nerr = arg_parse(argc, argv, (void**)&catb_args);
+    if (nerr) { arg_print_errors(stderr, catb_args.end, argv[0]); return 1; }
+    FILE *fp = fopen(catb_args.path->sval[0], "rb");
+    if (!fp) { printf("CATB_ERR: not found\n"); return 0; }
+    fseek(fp, 0, SEEK_END);
+    long total = ftell(fp);
+    long off = catb_args.offset->ival[0];
+    int want = catb_args.len->ival[0];
+    if (want < 0) want = 0;
+    if (want > 12288) want = 12288;
+    unsigned char *raw = heap_caps_malloc(12288, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    unsigned char *enc = heap_caps_malloc(16400, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!raw || !enc) { free(raw); free(enc); fclose(fp); printf("CATB_ERR: no memory\n"); return 0; }
+    fseek(fp, off, SEEK_SET);
+    size_t n = fread(raw, 1, (size_t)want, fp);
+    fclose(fp);
+    size_t olen = 0;
+    mbedtls_base64_encode(enc, 16400, &olen, raw, n);
+    enc[olen] = '\0';
+    printf("CATB_BEGIN %ld %ld %u\n", total, off, (unsigned)n);
+    fwrite(enc, 1, olen, stdout);
+    printf("\nCATB_END\n");
+    fflush(stdout);
+    free(raw); free(enc);
+    return 0;
+}
+
+/* spiffs [gc]: partition size and bytes in use (SPIFFS counts deleted pages until they
+   are collected); "spiffs gc" runs a full garbage collection first. */
+static struct { struct arg_str *op; struct arg_end *end; } spiffs_args;
+static int cmd_spiffs(int argc, char **argv) {
+    int nerr = arg_parse(argc, argv, (void**)&spiffs_args);
+    if (nerr) { arg_print_errors(stderr, spiffs_args.end, argv[0]); return 1; }
+    size_t total = 0, used = 0;
+    esp_spiffs_info(NULL, &total, &used);
+    if (spiffs_args.op->count && strcmp(spiffs_args.op->sval[0], "check") == 0) {
+        esp_err_t e = esp_spiffs_check(NULL);   /* consistency check and repair */
+        size_t used2 = 0; esp_spiffs_info(NULL, &total, &used2);
+        printf("SPIFFS check=%s total=%u used_before=%u used=%u\n", esp_err_to_name(e), (unsigned)total, (unsigned)used, (unsigned)used2);
+    } else if (spiffs_args.op->count && strcmp(spiffs_args.op->sval[0], "gc") == 0) {
+        esp_err_t e = esp_spiffs_gc(NULL, total);   /* try to free as much as possible */
+        size_t used2 = 0; esp_spiffs_info(NULL, &total, &used2);
+        printf("SPIFFS gc=%s total=%u used_before=%u used=%u\n", esp_err_to_name(e), (unsigned)total, (unsigned)used, (unsigned)used2);
+    } else {
+        printf("SPIFFS total=%u used=%u\n", (unsigned)total, (unsigned)used);
+    }
+    return 0;
+}
+
+/* fnv <path>: size and FNV-1a 32 of a file, so the harness can skip re-staging an
+   input that is already on flash byte for byte. */
+static struct { struct arg_str *path; struct arg_end *end; } fnv_args;
+static int cmd_fnv(int argc, char **argv) {
+    int nerr = arg_parse(argc, argv, (void**)&fnv_args);
+    if (nerr) { arg_print_errors(stderr, fnv_args.end, argv[0]); return 1; }
+    FILE *fp = fopen(fnv_args.path->sval[0], "rb");
+    if (!fp) { printf("FNV_ERR: not found\n"); return 0; }
+    uint32_t h = 2166136261u; unsigned char buf[512]; size_t r, total = 0;
+    while ((r = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        for (size_t i = 0; i < r; i++) { h ^= buf[i]; h *= 16777619u; }
+        total += r;
+    }
+    fclose(fp);
+    printf("FNV %u %08lx\n", (unsigned)total, (unsigned long)h);
+    return 0;
+}
+
+/* --- rm / ls / lua_tools: what an experiment harness needs between arms --- */
+static struct { struct arg_str *path; struct arg_end *end; } rm_args;
+static int cmd_rm(int argc, char **argv) {
+    int nerr = arg_parse(argc, argv, (void**)&rm_args);
+    if (nerr) { arg_print_errors(stderr, rm_args.end, argv[0]); return 1; }
+    printf(remove(rm_args.path->sval[0]) == 0 ? "RM_OK\n" : "RM_ERR\n");
+    return 0;
+}
+static struct { struct arg_str *prefix; struct arg_end *end; } ls_args;
+static int cmd_ls(int argc, char **argv) {
+    int nerr = arg_parse(argc, argv, (void**)&ls_args);
+    if (nerr) { arg_print_errors(stderr, ls_args.end, argv[0]); return 1; }
+    const char *prefix = ls_args.prefix->count ? ls_args.prefix->sval[0] : "";
+    if (strncmp(prefix, "/spiffs/", 8) == 0) prefix += 8;
+    DIR *d = opendir("/spiffs");
+    if (!d) { printf("LS_ERR\n"); return 0; }
+    printf("LS_BEGIN\n");
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strncmp(e->d_name, prefix, strlen(prefix)) != 0) continue;
+        char full[300]; snprintf(full, sizeof(full), "/spiffs/%s", e->d_name);
+        struct stat st; long sz = (stat(full, &st) == 0) ? (long)st.st_size : -1;
+        printf("%s\t%ld\n", e->d_name, sz);
+    }
+    closedir(d);
+    printf("LS_END\n");
+    return 0;
+}
+static struct { struct arg_str *state; struct arg_end *end; } compact_args;
+static int cmd_compact(int argc, char **argv) {
+    int nerr = arg_parse(argc, argv, (void**)&compact_args);
+    if (nerr) { arg_print_errors(stderr, compact_args.end, argv[0]); return 1; }
+    if (compact_args.state->count) {
+        const char *s = compact_args.state->sval[0];
+        agent_loop_set_compact(strcmp(s, "on") == 0 || strcmp(s, "1") == 0);
+    }
+    printf("compact=%s\n", agent_loop_compact_enabled() ? "on" : "off");
+    return 0;
+}
+static struct { struct arg_str *state; struct arg_end *end; } luat_args;
+static int cmd_uptime(int argc, char **argv) {
+    (void)argc; (void)argv;
+    static const char *reasons[] = {"unknown", "poweron", "ext", "sw", "panic", "int_wdt", "task_wdt", "wdt",
+                                    "deepsleep", "brownout", "sdio", "usb", "jtag", "efuse", "pwr_glitch", "cpu_lockup"};
+    int r = (int)esp_reset_reason();
+    printf("uptime_ms=%lld reset_reason=%s\n", esp_timer_get_time() / 1000,
+           (r >= 0 && r < (int)(sizeof(reasons) / sizeof(reasons[0]))) ? reasons[r] : "?");
+    return 0;
+}
+
+/* exp [plan=on|off] [k=N] [guards=on|off] [fault=PERMILLE] [lua=on|off]
+ * Sets any given experiment switch and always prints all of them, so a
+ * harness can set an arm and read it back in one exchange. */
+static int cmd_exp(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        char *eq = strchr(argv[i], '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char *k = argv[i], *v = eq + 1;
+        bool on = strcmp(v, "on") == 0 || strcmp(v, "1") == 0;
+        if (strcmp(k, "plan") == 0) tool_registry_set_plan(on);
+        else if (strcmp(k, "k") == 0) tool_registry_set_plan_k(atoi(v));
+        else if (strcmp(k, "guards") == 0) tool_registry_set_plan_guards(on);
+        else if (strcmp(k, "fault") == 0) tool_registry_set_fault_permille(atoi(v));
+        else if (strcmp(k, "lua") == 0) tool_registry_set_lua_enabled(on);
+    }
+    printf("EXP plan=%s k=%d guards=%s fault=%d injected=%u lua=%s\n",
+           tool_registry_plan_enabled() ? "on" : "off", tool_registry_plan_k(),
+           tool_registry_plan_guards() ? "on" : "off", tool_registry_fault_permille(),
+           tool_registry_faults_injected(), tool_registry_lua_enabled() ? "on" : "off");
+    return 0;
+}
+
+static int cmd_lua_tools(int argc, char **argv) {
+    int nerr = arg_parse(argc, argv, (void**)&luat_args);
+    if (nerr) { arg_print_errors(stderr, luat_args.end, argv[0]); return 1; }
+    if (luat_args.state->count) {
+        const char *s = luat_args.state->sval[0];
+        tool_registry_set_lua_enabled(strcmp(s, "on") == 0 || strcmp(s, "1") == 0);
+    }
+    printf("lua_tools=%s\n", tool_registry_lua_enabled() ? "on" : "off");
+    return 0;
+}
+
+/* --- chunked file writer: stage benchmark input files into SPIFFS --- */
+/* wf_open <path>  -> truncate/open; wf_data <b64> -> append decoded bytes;
+   wf_close -> flush+close. Keeps chunks under the linenoise line limit. */
+static FILE *s_wf = NULL;
+static int b64val(char c){
+    if (c>='A'&&c<='Z') return c-'A';
+    if (c>='a'&&c<='z') return c-'a'+26;
+    if (c>='0'&&c<='9') return c-'0'+52;
+    if (c=='+') return 62;
+    if (c=='/') return 63;
+    return -1;
+}
+static struct { struct arg_str *path; struct arg_end *end; } wfopen_args;
+static int cmd_wf_open(int argc, char **argv){
+    int nerr = arg_parse(argc, argv, (void**)&wfopen_args);
+    if (nerr){ arg_print_errors(stderr, wfopen_args.end, argv[0]); return 1; }
+    if (s_wf){ fclose(s_wf); s_wf=NULL; }
+    s_wf = fopen(wfopen_args.path->sval[0], "w");
+    printf(s_wf ? "WF_OK\n" : "WF_ERR open\n");
+    return 0;
+}
+static struct { struct arg_str *b64; struct arg_end *end; } wfdata_args;
+static int cmd_wf_data(int argc, char **argv){
+    int nerr = arg_parse(argc, argv, (void**)&wfdata_args);
+    if (nerr){ arg_print_errors(stderr, wfdata_args.end, argv[0]); return 1; }
+    if (!s_wf){ printf("WF_ERR noopen\n"); return 0; }
+    const char *s = wfdata_args.b64->sval[0];
+    int acc=0, nb=0;
+    for (const char *p=s; *p; ++p){
+        if (*p=='='||*p==' '||*p=='\r'||*p=='\n') continue;
+        int v=b64val(*p); if (v<0) continue;
+        acc=(acc<<6)|v; nb+=6;
+        if (nb>=8){ nb-=8; unsigned char byte=(acc>>nb)&0xFF; fputc(byte, s_wf); }
+    }
+    printf("WF_OK\n");
+    return 0;
+}
+static int cmd_wf_close(int argc, char **argv){
+    (void)argc;(void)argv;
+    if (s_wf){ fclose(s_wf); s_wf=NULL; printf("WF_OK\n"); }
+    else printf("WF_ERR noopen\n");
+    return 0;
+}
+
+/* --- set_openai_url: configure OpenAI-compatible base URL (e.g. Gemini) --- */
+static struct { struct arg_str *url; struct arg_end *end; } oaiurl_args;
+static int cmd_set_openai_url(int argc, char **argv) {
+    int nerr = arg_parse(argc, argv, (void**)&oaiurl_args);
+    if (nerr) { arg_print_errors(stderr, oaiurl_args.end, argv[0]); return 1; }
+    llm_set_openai_url(oaiurl_args.url->sval[0]);
+    printf("OpenAI-compatible URL set. Restart to fully apply.\n");
+    return 0;
+}
+
 static int cmd_memory_read(int argc, char **argv)
 {
     char *buf = malloc(4096);
@@ -776,12 +1092,536 @@ static int cmd_restart(int argc, char **argv)
     return 0;  /* unreachable */
 }
 
+/* ── Memory ladder (RQ2a ablation) ─────────────────────────────
+   Levels are runtime-switchable so one board sweeps the ladder instead of
+   being reflashed per level. `mem_stat` prints the line that goes into the
+   run record, so every measurement can be attributed to a configuration. */
+
+static int cmd_mem_level(int argc, char **argv)
+{
+    if (argc < 2) {
+        char desc[128];
+        mem_level_describe(desc, sizeof(desc));
+        printf("memory level: %s\n", desc);
+        printf("usage: mem_level <0..5>\n");
+        printf("  0  MEMORY.md window only (baseline)\n");
+        printf("  1  + slot store, recency/class order\n");
+        printf("  2  + decaying event log\n");
+        printf("  3  + query-ranked budget rendering (default)\n");
+        printf("  4  + buffered batched extraction\n");
+        printf("  5  + keyless fact insertion\n");
+        return 0;
+    }
+
+    int level = atoi(argv[1]);
+    if (mem_level_set(level) != ESP_OK) {
+        printf("error: level must be 0..5\n");
+        return 1;
+    }
+
+    char desc[128];
+    mem_level_describe(desc, sizeof(desc));
+    printf("memory level set: %s\n", desc);
+    return 0;
+}
+
+/* Extraction is a sampled generation, so the same conversation stored a third
+   more facts on one run than another. A benchmark that cannot repeat its own
+   ingestion cannot attribute a change to anything. */
+static int cmd_llm_info(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    float t = llm_proxy_temperature();
+    printf("provider=%s model=%s temperature=", llm_provider_name(),
+           llm_model_name());
+    if (t < 0) printf("default\n"); else printf("%.2f\n", t);
+    return 0;
+}
+
+static int cmd_llm_temp(int argc, char **argv)
+{
+    if (argc < 2) {
+        float t = llm_proxy_temperature();
+        if (t < 0) printf("temperature: provider default\n");
+        else       printf("temperature: %.2f\n", t);
+        printf("usage: llm_temp <value|default>\n");
+        return 0;
+    }
+    float t = (strcmp(argv[1], "default") == 0) ? -1.0f : (float)atof(argv[1]);
+    llm_proxy_set_temperature(t);
+    if (t < 0) printf("temperature: provider default\n");
+    else       printf("temperature: %.2f\n", t);
+    return 0;
+}
+
+/* Extraction and recall want opposite prompts, and the ladder cannot express
+   that because it is one setting for the whole run. */
+/* The prompt's tool list is written by hand and the array sent to the model is
+   built from the registry; they have already disagreed once, and nothing could
+   show the difference. This prints what the model is actually offered. */
+static int cmd_tools_dump(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    const char *json = tool_registry_get_tools_json();
+    if (!json) { printf("(no tools)\n"); return 0; }
+    const char *p = json;
+    int n = 0;
+    while ((p = strstr(p, "\"name\"")) != NULL) {
+        p = strchr(p + 6, '"');
+        if (!p) break;
+        const char *e = strchr(++p, '"');
+        if (!e) break;
+        printf("%.*s ", (int)(e - p), p);
+        n++;
+        p = e;
+    }
+    printf("\n(%d tools, %d bytes)\n", n, (int)strlen(json));
+    return 0;
+}
+
+/* Vectors come from a model the device cannot run. Until it calls one itself,
+   the harness computes them and pushes them here, which is enough to measure
+   whether the ranking is worth the call: base64 of PROFILE_EMBED_DIM signed
+   bytes, the same quantisation on both sides so magnitudes cancel. */
+static int b64_to_bytes(const char *in, int8_t *out, size_t max)
+{
+    static const signed char T[256] = {
+        ['A']=0,['B']=1,['C']=2,['D']=3,['E']=4,['F']=5,['G']=6,['H']=7,
+        ['I']=8,['J']=9,['K']=10,['L']=11,['M']=12,['N']=13,['O']=14,['P']=15,
+        ['Q']=16,['R']=17,['S']=18,['T']=19,['U']=20,['V']=21,['W']=22,['X']=23,
+        ['Y']=24,['Z']=25,['a']=26,['b']=27,['c']=28,['d']=29,['e']=30,['f']=31,
+        ['g']=32,['h']=33,['i']=34,['j']=35,['k']=36,['l']=37,['m']=38,['n']=39,
+        ['o']=40,['p']=41,['q']=42,['r']=43,['s']=44,['t']=45,['u']=46,['v']=47,
+        ['w']=48,['x']=49,['y']=50,['z']=51,['0']=52,['1']=53,['2']=54,['3']=55,
+        ['4']=56,['5']=57,['6']=58,['7']=59,['8']=60,['9']=61,['+']=62,['/']=63,
+    };
+    uint32_t acc = 0; int bits = 0; size_t n = 0;
+    for (const char *q = in; *q && *q != '='; q++) {
+        unsigned char c = (unsigned char)*q;
+        if (c != 'A' && T[c] == 0) continue;
+        acc = (acc << 6) | (uint32_t)T[c];
+        bits += 6;
+        if (bits >= 8 && n < max) {
+            bits -= 8;
+            out[n++] = (int8_t)((acc >> bits) & 0xFF);
+        }
+    }
+    return (int)n;
+}
+
+/* The device embedding its own store, rather than being handed vectors. One
+   call a fact, which is where the cost belongs: memory is read far more often
+   than it is written, and a question then costs no radio at all. */
+static int cmd_mem_embed(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    /* 24 KB of internal RAM held for the whole run left too little for the TLS
+       handshake this command then performs, and the symptom was the radio
+       dropping rather than an allocation failure. PSRAM, and freed before the
+       calls begin would be better still; holding it is acceptable because the
+       text is what is being embedded. */
+    char *buf = heap_caps_malloc(24 * 1024, MALLOC_CAP_SPIRAM);
+    if (!buf) { printf("cannot allocate\n"); return 1; }
+    size_t n = profile_each(buf, 24 * 1024);
+    if (!n) { printf("nothing stored\n"); free(buf); return 0; }
+
+    static int8_t vec[PROFILE_EMBED_DIM];
+    int done = 0, failed = 0;
+    char *save = NULL;
+    for (char *line = strtok_r(buf, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        *tab = '\0';
+        esp_err_t e = llm_embed(tab + 1, vec, PROFILE_EMBED_DIM);
+        if (e == ESP_OK && profile_set_vector(line, vec,
+                                              PROFILE_EMBED_DIM) == ESP_OK) {
+            done++;
+        } else {
+            failed++;
+        }
+        if ((done + failed) % 10 == 0) {
+            printf("  %d embedded, %d failed\n", done, failed);
+        }
+    }
+    printf("embedded %d of %d slots, %d failed\n", done,
+           (int)profile_count(), failed);
+    free(buf);
+    return 0;
+}
+
+static int cmd_mem_keys(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    char *buf = heap_caps_malloc(24 * 1024, MALLOC_CAP_SPIRAM);
+    if (!buf) { printf("cannot allocate\n"); return 1; }
+    size_t n = profile_each(buf, 24 * 1024);
+    printf("=== %d slots ===\n%s=== END ===\n", (int)profile_count(),
+           n ? buf : "");
+    free(buf);
+    return 0;
+}
+
+static int cmd_mem_vec(int argc, char **argv)
+{
+    if (argc < 3) {
+        printf("usage: mem_vec <key|?query> <base64 of %d int8>\n",
+               PROFILE_EMBED_DIM);
+        printf("vectors: %d of %d slots\n", (int)profile_vector_count(),
+               (int)profile_count());
+        return 0;
+    }
+    static int8_t vec[PROFILE_EMBED_DIM];
+    int n = b64_to_bytes(argv[2], vec, sizeof(vec));
+    if (n != PROFILE_EMBED_DIM) {
+        printf("error: decoded %d bytes, need %d\n", n, PROFILE_EMBED_DIM);
+        return 1;
+    }
+    if (argv[1][0] == '?') {          /* a query: rank and print, store nothing */
+        static char buf[MIMI_PROFILE_RENDER_BUDGET + 1];
+        size_t r = profile_render_by_vector(buf, sizeof(buf),
+                                            MIMI_PROFILE_RENDER_BUDGET,
+                                            vec, PROFILE_EMBED_DIM);
+        printf("--- %d bytes ranked by vector ---\n%s=== END ===\n",
+               (int)r, r ? buf : "");
+        return 0;
+    }
+    esp_err_t e = profile_set_vector(argv[1], vec, PROFILE_EMBED_DIM);
+    printf("%s (%d of %d slots have vectors)\n",
+           e == ESP_OK ? "ok" : "no such key", (int)profile_vector_count(),
+           (int)profile_count());
+    return e == ESP_OK ? 0 : 1;
+}
+
+static int cmd_mem_recall(int argc, char **argv)
+{
+    if (argc > 1) {
+        context_set_recall_enabled(strcmp(argv[1], "off") != 0);
+    }
+    printf("recall in prompt: %s\n", context_recall_enabled() ? "on" : "off");
+    return 0;
+}
+
+static int cmd_mem_stat(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    char desc[128];
+    mem_level_describe(desc, sizeof(desc));
+    /* A silent reboot resets the counters and reloads the store from flash,
+       which reads as a run that wrote far less than its slot count. Uptime
+       shorter than the run says that is what happened. */
+    printf("level=%d config=%s slots=%d/%d dirty=%u flash_writes=%u "
+           "sets=%u overwrites=%u events=%u uptime=%llus\n",
+           mem_level_get(), desc, (int)profile_count(), PROFILE_MAX_SLOTS,
+           (unsigned)profile_dirty_count(), (unsigned)profile_store_flush_count(),
+           (unsigned)profile_store_set_count(),
+           (unsigned)profile_store_overwrite_count(),
+           (unsigned)event_count(),
+           (unsigned long long)(esp_timer_get_time() / 1000000));
+    return 0;
+}
+
+static int cmd_mem_dump(int argc, char **argv)
+{
+    /* Renders through the ordinary budget path, so what is printed is exactly
+       what a turn would put in the prompt. An optional query shows how the
+       ranking responds to a message. */
+    const char *query = (argc > 1) ? argv[1] : NULL;
+    static char buf[MIMI_PROFILE_RENDER_BUDGET + MIMI_EVENTS_RENDER_BUDGET + 2];
+    size_t n = profile_render(buf, sizeof(buf), MIMI_PROFILE_RENDER_BUDGET, query);
+    /* A turn carries the event log as well as the slots, each under its own
+       budget. Printing the slots alone showed a prompt the device never
+       builds, and understated it by everything episodic. */
+    size_t m = 0;
+    if (event_count()) {
+        m = event_render(buf + n, sizeof(buf) - n, MIMI_EVENTS_RENDER_BUDGET);
+    }
+    printf("--- %d bytes rendered%s%s ---\n", (int)(n + m),
+           query ? " for query: " : "", query ? query : "");
+    printf("%s", (n + m) ? buf : "(empty)\n");
+    return 0;
+}
+
+/* mem_dump renders under the prompt budget, so it cannot show a store larger
+   than that. A diagnostic that needs to know whether a fact was ever written
+   has to see all of it. */
+static int cmd_mem_dump_all(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    static char buf[16 * 1024];
+    size_t n = profile_render(buf, sizeof(buf), sizeof(buf) - 1, NULL);
+    printf("=== ALL %d slots, %d bytes ===\n%s", (int)profile_count(),
+           (int)n, n ? buf : "");
+    /* The slot store holds what is true of someone; the event log holds what
+       happened to them. Rendering only the slots hid every episodic fact the
+       model wrote, which is most of what a conversation benchmark asks about. */
+    if (event_count()) {
+        size_t m = event_render(buf, sizeof(buf), sizeof(buf) - 1);
+        printf("--- %d events ---\n%s", (int)event_count(), m ? buf : "");
+    }
+    printf("=== END ===\n");
+    return 0;
+}
+
+/* The system prompt is never logged, so there is no way to confirm from the
+   outside what the model was actually told. This prints it. */
+static int cmd_prompt_dump(int argc, char **argv)
+{
+    const char *q = (argc > 1) ? argv[1] : NULL;
+    char *buf = heap_caps_calloc(1, MIMI_CONTEXT_BUF_SIZE, MALLOC_CAP_SPIRAM);
+    if (!buf) { printf("error: out of memory\n"); return 1; }
+    context_build_system_prompt_for(buf, MIMI_CONTEXT_BUF_SIZE, q);
+    printf("=== PROMPT %d bytes ===\n%s\n=== END PROMPT ===\n",
+           (int)strlen(buf), buf);
+    free(buf);
+    return 0;
+}
+
+static int cmd_mem_flush(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    esp_err_t err = profile_flush();
+    printf("flush: %s (flash writes since boot: %u)\n",
+           err == ESP_OK ? "ok" : "failed",
+           (unsigned)profile_store_flush_count());
+    return err == ESP_OK ? 0 : 1;
+}
+
+static int cmd_mem_clear(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    esp_err_t err = profile_clear();
+    /* Clearing only the slots left the event log standing, so a case began
+       with the previous case's events and could answer from them. */
+    esp_err_t eerr = event_clear();
+    profile_store_reset_stats();
+    printf("memory cleared: %s (%d slots, %d events)\n",
+           (err == ESP_OK && eerr == ESP_OK) ? "ok" : "failed",
+           (int)profile_count(), (int)event_count());
+    return (err == ESP_OK && eerr == ESP_OK) ? 0 : 1;
+}
+
+static int cmd_mem_reset_stats(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    profile_store_reset_stats();
+    printf("counters reset; slot table left intact\n");
+    return 0;
+}
+
+/* Drive one agent turn from the console.
+
+   The WebSocket gateway is the usual benchmark attachment point, but it needs
+   the host to reach the device over the LAN. The console works whenever the
+   board is plugged in, so memory experiments can run even when inbound network
+   access does not. The reply is printed by the outbound dispatcher between
+   <<<REPLY markers. */
+static struct {
+    struct arg_str *text;
+    struct arg_str *chat_id;   /* optional; separate sessions for experiments */
+    struct arg_end *end;
+} chat_args;
+
+static int cmd_chat(int argc, char **argv)
+{
+    int nerrors = arg_parse(argc, argv, (void **)&chat_args);
+    if (nerrors != 0) {
+        arg_print_errors(stderr, chat_args.end, argv[0]);
+        return 1;
+    }
+
+    const char *text = chat_args.text->sval[0];
+    if (!text || !*text) {
+        printf("usage: chat \"your message\"\n");
+        return 1;
+    }
+
+    /* A conversation id can be given so an experiment can plant facts in one
+       session and probe from another, which is the only way to be sure an
+       answer came from memory and not from the session window. */
+    const char *chat_id = "console";
+    if (chat_args.chat_id->count > 0 && chat_args.chat_id->sval[0][0]) {
+        chat_id = chat_args.chat_id->sval[0];
+    }
+
+    mimi_msg_t msg = {0};
+    strncpy(msg.channel, MIMI_CHAN_CLI, sizeof(msg.channel) - 1);
+    strncpy(msg.chat_id, chat_id, sizeof(msg.chat_id) - 1);
+    msg.content = strdup(text);
+    if (!msg.content) {
+        printf("error: out of memory\n");
+        return 1;
+    }
+
+    if (message_bus_push_inbound(&msg) != ESP_OK) {
+        free(msg.content);          /* a failed push leaves ownership with us */
+        printf("error: inbound queue full\n");
+        return 1;
+    }
+
+    printf("queued; reply will print between <<<REPLY markers\n");
+    return 0;
+}
+
+/* Chunked message input.
+
+   The console line limit makes a long message impossible to send in one
+   command, and large lines are unreliable on this link even when the limit is
+   raised, so a message is accumulated from small chunks and then sent as one
+   agent turn. This is what lets a benchmark feed the device a whole
+   conversation session. */
+/* A LoCoMo session is 3 to 6 KB and fitted; a LongMemEval one runs to 21 KB and
+   37 of 38 did not, so every ingest failed its checksum and the run measured
+   what survives a failed transfer. The buffer is in PSRAM, where 64 KB is
+   nothing, and the checksum is what turned a silent bad run into a visible
+   one. */
+#define CHAT_BUF_MAX (64 * 1024)
+
+static char  *s_chat_buf;
+static size_t s_chat_len;
+
+static struct {
+    struct arg_str *text;
+    struct arg_end *end;
+} chat_buf_args;
+
+static struct {
+    struct arg_str *chat_id;
+    struct arg_end *end;
+} chat_send_args;
+
+static int cmd_chat_buf(int argc, char **argv)
+{
+    if (arg_parse(argc, argv, (void **)&chat_buf_args) != 0) {
+        arg_print_errors(stderr, chat_buf_args.end, argv[0]);
+        return 1;
+    }
+    if (!s_chat_buf) {
+        s_chat_buf = heap_caps_calloc(1, CHAT_BUF_MAX, MALLOC_CAP_SPIRAM);
+        if (!s_chat_buf) {
+            printf("error: cannot allocate message buffer\n");
+            return 1;
+        }
+        s_chat_len = 0;
+    }
+
+    /* The console tokenizer consumes backslash escapes before this sees them,
+       so a newline sent as \n arrived as nothing at all: one byte lost per
+       line, on top of the raw newlines that ended the command outright. Rather
+       than match the tokenizer's rules, the harness sends base64 and this
+       decodes it, which no console quirk can reach. Text without the prefix is
+       still taken literally, so the command stays usable by hand. */
+    static char decoded[CHAT_BUF_MAX];
+    const char *raw = chat_buf_args.text->sval[0];
+    if (!raw) raw = "";
+    size_t n = 0;
+    const char *t;
+    if (!strncmp(raw, "b64:", 4)) {
+        static const signed char T[256] = {
+            ['A']=0,['B']=1,['C']=2,['D']=3,['E']=4,['F']=5,['G']=6,['H']=7,
+            ['I']=8,['J']=9,['K']=10,['L']=11,['M']=12,['N']=13,['O']=14,
+            ['P']=15,['Q']=16,['R']=17,['S']=18,['T']=19,['U']=20,['V']=21,
+            ['W']=22,['X']=23,['Y']=24,['Z']=25,['a']=26,['b']=27,['c']=28,
+            ['d']=29,['e']=30,['f']=31,['g']=32,['h']=33,['i']=34,['j']=35,
+            ['k']=36,['l']=37,['m']=38,['n']=39,['o']=40,['p']=41,['q']=42,
+            ['r']=43,['s']=44,['t']=45,['u']=46,['v']=47,['w']=48,['x']=49,
+            ['y']=50,['z']=51,['0']=52,['1']=53,['2']=54,['3']=55,['4']=56,
+            ['5']=57,['6']=58,['7']=59,['8']=60,['9']=61,['+']=62,['/']=63,
+        };
+        uint32_t acc = 0;
+        int bits = 0;
+        for (const char *p = raw + 4; *p && *p != '='; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c != 'A' && T[c] == 0) continue;          /* skip padding, junk */
+            acc = (acc << 6) | (uint32_t)T[c];
+            bits += 6;
+            if (bits >= 8 && n + 1 < sizeof(decoded)) {
+                bits -= 8;
+                decoded[n++] = (char)((acc >> bits) & 0xFF);
+            }
+        }
+        decoded[n] = '\0';
+        t = decoded;
+    } else {
+        t = raw;
+        n = strlen(t);
+    }
+    if (s_chat_len + n + 1 >= CHAT_BUF_MAX) {
+        printf("error: message buffer full (%u bytes)\n", (unsigned)s_chat_len);
+        return 1;
+    }
+    memcpy(s_chat_buf + s_chat_len, t, n);
+    s_chat_len += n;
+    s_chat_buf[s_chat_len] = '\0';
+    /* The sender cannot otherwise tell what arrived. It could not before: a
+       3140-byte conversation reached the model as 1426 bytes for as long as
+       newlines went unescaped, and every device measurement was taken from a
+       fraction of its input. The checksum makes that provable in one line. */
+    uint32_t sum = 2166136261u;
+    for (size_t i = 0; i < s_chat_len; i++) {
+        sum = (sum ^ (unsigned char)s_chat_buf[i]) * 16777619u;
+    }
+    printf("buffered %u fnv %08x\n", (unsigned)s_chat_len, (unsigned)sum);
+    return 0;
+}
+
+static int cmd_chat_send(int argc, char **argv)
+{
+    if (arg_parse(argc, argv, (void **)&chat_send_args) != 0) {
+        arg_print_errors(stderr, chat_send_args.end, argv[0]);
+        return 1;
+    }
+    if (!s_chat_buf || s_chat_len == 0) {
+        printf("error: nothing buffered\n");
+        return 1;
+    }
+
+    const char *chat_id = "console";
+    if (chat_send_args.chat_id->count > 0 && chat_send_args.chat_id->sval[0][0]) {
+        chat_id = chat_send_args.chat_id->sval[0];
+    }
+
+    mimi_msg_t msg = {0};
+    strncpy(msg.channel, MIMI_CHAN_CLI, sizeof(msg.channel) - 1);
+    strncpy(msg.chat_id, chat_id, sizeof(msg.chat_id) - 1);
+    msg.content = strdup(s_chat_buf);
+    s_chat_len = 0;
+    s_chat_buf[0] = '\0';
+
+    if (!msg.content) {
+        printf("error: out of memory\n");
+        return 1;
+    }
+    if (message_bus_push_inbound(&msg) != ESP_OK) {
+        free(msg.content);
+        printf("error: inbound queue full\n");
+        return 1;
+    }
+    printf("queued; reply will print between <<<REPLY markers\n");
+    return 0;
+}
+
+static int cmd_chat_reset(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    s_chat_len = 0;
+    if (s_chat_buf) s_chat_buf[0] = '\0';
+    printf("message buffer cleared\n");
+    return 0;
+}
+
 esp_err_t serial_cli_init(void)
 {
     esp_console_repl_t *repl = NULL;
     esp_console_repl_config_t repl_config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     repl_config.prompt = "mimi> ";
-    repl_config.max_cmdline_length = 256;
+    repl_config.max_cmdline_length = 4096;  /* wf_data and chat_buf chunks */
+    /* A command that calls the network needs room for a TLS handshake, and the
+       default console task has nowhere near it: mem_embed took the link down
+       every time and returned in ten seconds with nothing, which is what a
+       stack overflow in this task looks like from outside. The same fault
+       silenced prompt_dump earlier in this work. */
+    repl_config.task_stack_size = 24 * 1024;
 
 #if CONFIG_ESP_CONSOLE_UART_DEFAULT || CONFIG_ESP_CONSOLE_UART_CUSTOM
     esp_console_dev_uart_config_t hw_config = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
@@ -813,6 +1653,166 @@ esp_err_t serial_cli_init(void)
     };
     esp_console_cmd_register(&wifi_set_cmd);
 
+    chat_args.text    = arg_str1(NULL, NULL, "<message>", "Message to send to the agent");
+    chat_args.chat_id = arg_str0(NULL, NULL, "[chat_id]", "Conversation id (default: console)");
+    chat_args.end     = arg_end(2);
+    esp_console_cmd_t chat_cmd = {
+        .command = "chat",
+        .help = "Drive one agent turn from the console (reply prints between <<<REPLY markers)",
+        .func = &cmd_chat,
+        .argtable = &chat_args,
+    };
+    esp_console_cmd_register(&chat_cmd);
+
+    chat_buf_args.text = arg_str1(NULL, NULL, "<chunk>", "Append a chunk to the pending message");
+    chat_buf_args.end  = arg_end(2);
+    esp_console_cmd_t chat_buf_cmd = {
+        .command = "chat_buf",
+        .help = "Append a chunk to the pending message (for messages too long for one line)",
+        .func = &cmd_chat_buf,
+        .argtable = &chat_buf_args,
+    };
+    esp_console_cmd_register(&chat_buf_cmd);
+
+    chat_send_args.chat_id = arg_str0(NULL, NULL, "[chat_id]", "Conversation id (default: console)");
+    chat_send_args.end     = arg_end(2);
+    esp_console_cmd_t chat_send_cmd = {
+        .command = "chat_send",
+        .help = "Send the buffered message as one agent turn",
+        .func = &cmd_chat_send,
+        .argtable = &chat_send_args,
+    };
+    esp_console_cmd_register(&chat_send_cmd);
+
+    esp_console_cmd_t chat_reset_cmd = {
+        .command = "chat_reset",
+        .help = "Discard the pending buffered message",
+        .func = &cmd_chat_reset,
+    };
+    esp_console_cmd_register(&chat_reset_cmd);
+
+    /* Memory ladder */
+#ifdef MIMI_MEMORY_EXPERIMENTS
+    esp_console_cmd_t mem_bench_cmd = {
+        .command = "mem_bench",
+        .help = "Idle-board benchmark with temporary RAM fixtures (no flash writes)",
+        .func = &cmd_mem_bench,
+    };
+    esp_console_cmd_register(&mem_bench_cmd);
+    esp_console_cmd_t mem_import_cmd={.command="mem_import",.help="Import frozen mechanism store",.func=&cmd_mem_import};
+    esp_console_cmd_register(&mem_import_cmd);
+    esp_console_cmd_t mem_measure_cmd = {
+        .command = "mem_measure",
+        .help = "Read-only fact memory: notes|lexical|all budget [query]",
+        .func = &cmd_mem_measure,
+    };
+    esp_console_cmd_register(&mem_measure_cmd);
+#endif
+    esp_console_cmd_t mem_level_cmd = {
+        .command = "mem_level",
+        .help = "Get or set the memory ladder level 0..5",
+        .func = &cmd_mem_level,
+    };
+    esp_console_cmd_register(&mem_level_cmd);
+
+    esp_console_cmd_t mem_stat_cmd = {
+        .command = "mem_stat",
+        .help = "Print memory config, slot count, and flash write count",
+        .func = &cmd_mem_stat,
+    };
+    esp_console_cmd_register(&mem_stat_cmd);
+
+    esp_console_cmd_t mem_dump_cmd = {
+        .command = "mem_dump",
+        .help = "Render slot memory as a turn would (optional query argument)",
+        .func = &cmd_mem_dump,
+    };
+    esp_console_cmd_register(&mem_dump_cmd);
+
+    esp_console_cmd_t prompt_dump_cmd = {
+        .command = "prompt_dump",
+        .help = "Print the system prompt the device would build (optional query)",
+        .func = &cmd_prompt_dump,
+    };
+    esp_console_cmd_register(&prompt_dump_cmd);
+
+    esp_console_cmd_t tools_dump_cmd = {
+        .command = "tools_dump",
+        .help = "Print the tool names actually sent to the model",
+        .func = &cmd_tools_dump,
+    };
+    esp_console_cmd_register(&tools_dump_cmd);
+
+    esp_console_cmd_t mem_embed_cmd = {
+        .command = "mem_embed",
+        .help = "Embed every stored fact by calling the embedding model",
+        .func = &cmd_mem_embed,
+    };
+    esp_console_cmd_register(&mem_embed_cmd);
+
+    esp_console_cmd_t mem_keys_cmd = {
+        .command = "mem_keys",
+        .help = "Every slot as key<TAB>value, bypassing the grouped rendering",
+        .func = &cmd_mem_keys,
+    };
+    esp_console_cmd_register(&mem_keys_cmd);
+
+    esp_console_cmd_t mem_vec_cmd = {
+        .command = "mem_vec",
+        .help = "Attach an embedding to a slot, or rank by one with ?query",
+        .func = &cmd_mem_vec,
+    };
+    esp_console_cmd_register(&mem_vec_cmd);
+
+    esp_console_cmd_t mem_recall_cmd = {
+        .command = "mem_recall",
+        .help = "Include recalled memory in the prompt (on|off)",
+        .func = &cmd_mem_recall,
+    };
+    esp_console_cmd_register(&mem_recall_cmd);
+
+    esp_console_cmd_t llm_info_cmd = {
+        .command = "llm_info",
+        .help = "Report the provider, model and temperature in use",
+        .func = &cmd_llm_info,
+    };
+    esp_console_cmd_register(&llm_info_cmd);
+
+    esp_console_cmd_t llm_temp_cmd = {
+        .command = "llm_temp",
+        .help = "Pin the sampling temperature, or 'default' to unset it",
+        .func = &cmd_llm_temp,
+    };
+    esp_console_cmd_register(&llm_temp_cmd);
+
+    esp_console_cmd_t mem_dump_all_cmd = {
+        .command = "mem_dump_all",
+        .help = "Print every slot, ignoring the prompt render budget",
+        .func = &cmd_mem_dump_all,
+    };
+    esp_console_cmd_register(&mem_dump_all_cmd);
+
+    esp_console_cmd_t mem_flush_cmd = {
+        .command = "mem_flush",
+        .help = "Force slot memory to flash now",
+        .func = &cmd_mem_flush,
+    };
+    esp_console_cmd_register(&mem_flush_cmd);
+
+    esp_console_cmd_t mem_clear_cmd = {
+        .command = "mem_clear",
+        .help = "Drop every memory slot (works at any ladder level)",
+        .func = &cmd_mem_clear,
+    };
+    esp_console_cmd_register(&mem_clear_cmd);
+
+    esp_console_cmd_t mem_reset_cmd = {
+        .command = "mem_reset_stats",
+        .help = "Reset measurement counters, keeping the slot table",
+        .func = &cmd_mem_reset_stats,
+    };
+    esp_console_cmd_register(&mem_reset_cmd);
+
     /* wifi_status */
     esp_console_cmd_t wifi_status_cmd = {
         .command = "wifi_status",
@@ -820,6 +1820,94 @@ esp_err_t serial_cli_init(void)
         .func = &cmd_wifi_status,
     };
     esp_console_cmd_register(&wifi_status_cmd);
+    oaiurl_args.url = arg_str1(NULL, NULL, "<url>", "Full OpenAI-compatible chat completions URL");
+    oaiurl_args.end = arg_end(1);
+    const esp_console_cmd_t oaiurl_cmd = {
+        .command = "set_openai_url", .help = "Set OpenAI-compatible base URL (Gemini etc.)",
+        .func = &cmd_set_openai_url, .argtable = &oaiurl_args,
+    };
+    esp_console_cmd_register(&oaiurl_cmd);
+
+    spiffs_args.op = arg_str0(NULL, NULL, "[gc|check]", "collect garbage, or check and repair");
+    spiffs_args.end = arg_end(1);
+    const esp_console_cmd_t spiffs_cmd = {
+        .command = "spiffs", .help = "SPIFFS size and use; 'spiffs gc' collects first",
+        .func = &cmd_spiffs, .argtable = &spiffs_args,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&spiffs_cmd));
+    fnv_args.path = arg_str1(NULL, NULL, "<path>", "SPIFFS file path");
+    fnv_args.end = arg_end(1);
+    const esp_console_cmd_t fnv_cmd = {
+        .command = "fnv", .help = "Size and FNV-1a hash of a SPIFFS file",
+        .func = &cmd_fnv, .argtable = &fnv_args,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&fnv_cmd));
+    catb_args.path = arg_str1(NULL, NULL, "<path>", "SPIFFS file path");
+    catb_args.offset = arg_int1(NULL, NULL, "<offset>", "byte offset");
+    catb_args.len = arg_int1(NULL, NULL, "<len>", "bytes (max 12288)");
+    catb_args.end = arg_end(3);
+    const esp_console_cmd_t catb_cmd = {
+        .command = "catb", .help = "Print one base64 window of a SPIFFS file",
+        .func = &cmd_catb, .argtable = &catb_args,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&catb_cmd));
+    cat_args.path = arg_str1(NULL, NULL, "<path>", "SPIFFS file path");
+    cat_args.end = arg_end(1);
+    const esp_console_cmd_t cat_cmd = {
+        .command = "cat", .help = "Print a SPIFFS file",
+        .func = &cmd_cat, .argtable = &cat_args,
+    };
+    esp_console_cmd_register(&cat_cmd);
+
+    rm_args.path = arg_str1(NULL, NULL, "<path>", "SPIFFS file to delete");
+    rm_args.end = arg_end(1);
+    const esp_console_cmd_t rm_cmd = { .command = "rm", .help = "Delete a SPIFFS file",
+        .func = &cmd_rm, .argtable = &rm_args };
+    esp_console_cmd_register(&rm_cmd);
+    ls_args.prefix = arg_str0(NULL, NULL, "<prefix>", "path prefix, e.g. output/");
+    ls_args.end = arg_end(1);
+    const esp_console_cmd_t ls_cmd = { .command = "ls", .help = "List SPIFFS files with sizes",
+        .func = &cmd_ls, .argtable = &ls_args };
+    esp_console_cmd_register(&ls_cmd);
+    compact_args.state = arg_str0(NULL, NULL, "<on|off>", "in-turn compaction of older tool results");
+    compact_args.end = arg_end(1);
+    const esp_console_cmd_t compact_cmd = { .command = "compact", .help = "Show or set within-turn compaction",
+        .func = &cmd_compact, .argtable = &compact_args };
+    esp_console_cmd_register(&compact_cmd);
+    luat_args.state = arg_str0(NULL, NULL, "<on|off>", "enable or disable the Lua tools");
+    luat_args.end = arg_end(1);
+    const esp_console_cmd_t luat_cmd = { .command = "lua_tools", .help = "Show or set the scripted-skill tier",
+        .func = &cmd_lua_tools, .argtable = &luat_args };
+    esp_console_cmd_register(&luat_cmd);
+    const esp_console_cmd_t exp_cmd = { .command = "exp",
+        .help = "exp [plan=on|off] [k=N] [guards=on|off] [fault=permille] [lua=on|off]: set and show experiment switches",
+        .func = &cmd_exp };
+    esp_console_cmd_register(&exp_cmd);
+    const esp_console_cmd_t up_cmd = { .command = "uptime", .help = "Uptime in ms and the last reset reason",
+        .func = &cmd_uptime };
+    esp_console_cmd_register(&up_cmd);
+
+    /* chunked file writer: wf_open / wf_data / wf_close */
+    wfopen_args.path = arg_str1(NULL, NULL, "<path>", "SPIFFS file path");
+    wfopen_args.end = arg_end(1);
+    const esp_console_cmd_t wfopen_cmd = {
+        .command = "wf_open", .help = "Open/truncate a SPIFFS file for chunked write",
+        .func = &cmd_wf_open, .argtable = &wfopen_args,
+    };
+    esp_console_cmd_register(&wfopen_cmd);
+    wfdata_args.b64 = arg_str1(NULL, NULL, "<b64>", "base64 chunk to append");
+    wfdata_args.end = arg_end(1);
+    const esp_console_cmd_t wfdata_cmd = {
+        .command = "wf_data", .help = "Append a base64-decoded chunk",
+        .func = &cmd_wf_data, .argtable = &wfdata_args,
+    };
+    esp_console_cmd_register(&wfdata_cmd);
+    const esp_console_cmd_t wfclose_cmd = {
+        .command = "wf_close", .help = "Close the chunked-write file",
+        .func = &cmd_wf_close,
+    };
+    esp_console_cmd_register(&wfclose_cmd);
+
 
     /* wifi_scan */
     esp_console_cmd_t wifi_scan_cmd = {
@@ -887,7 +1975,7 @@ esp_err_t serial_cli_init(void)
     esp_console_cmd_register(&model_cmd);
 
     /* set_model_provider */
-    provider_args.provider = arg_str1(NULL, NULL, "<provider>", "Model provider (anthropic|openai)");
+    provider_args.provider = arg_str1(NULL, NULL, "<provider>", "Model provider (anthropic|openai|gemini)");
     provider_args.end = arg_end(1);
     esp_console_cmd_t provider_cmd = {
         .command = "set_model_provider",
@@ -1076,6 +2164,7 @@ esp_err_t serial_cli_init(void)
     esp_console_cmd_register(&restart_cmd);
 
     /* Start REPL */
+    experiment_register_cli();
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
     ESP_LOGI(TAG, "Serial CLI started");
 

@@ -8,7 +8,8 @@ releases/
 sdkconfig
 sdkconfig.old
 dependencies.lock
-components/
+/components/*
+!/components/lua/
 managed_components/
 
 # Generated headers
@@ -28,6 +29,10 @@ mimi_secrets.h
 
 # Environment
 .env
+.env.local
+/experiments/data/
+/experiments/tau-full/results*/
+/experiments/tau-full/schedule.json
 main/mimi_secrets.h
 
 # Cache / Compiled

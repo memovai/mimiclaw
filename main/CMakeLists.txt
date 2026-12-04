@@ -9,6 +9,10 @@ idf_component_register(
         "agent/agent_loop.c"
         "agent/context_builder.c"
         "memory/memory_store.c"
+        "memory/profile_store.c"
+        "memory/mem_level.c"
+        "memory/event_log.c"
+        "tools/tool_memory.c"
         "memory/session_mgr.c"
         "gateway/ws_server.c"
         "cli/serial_cli.c"
@@ -16,12 +20,17 @@ idf_component_register(
         "cron/cron_service.c"
         "heartbeat/heartbeat.c"
         "tools/tool_registry.c"
+        "tools/tool_plan.c"
         "tools/tool_cron.c"
         "tools/tool_web_search.c"
         "tools/tool_get_time.c"
         "tools/tool_files.c"
+        "tools/data/dataproc_tools.c"
         "tools/tool_gpio.c"
         "tools/gpio_policy.c"
+        "tools/tool_lua.c"
+        "tools/lua_mod_gpio.c"
+        "tools/lua_mod_tool.c"
         "skills/skill_loader.c"
         "onboard/wifi_onboard.c"
     INCLUDE_DIRS
@@ -29,5 +38,10 @@ idf_component_register(
     REQUIRES
         nvs_flash esp_wifi esp_netif esp_http_client esp_http_server
         esp_https_ota esp_event json spiffs console vfs app_update esp-tls
-        esp_timer esp_websocket_client esp_driver_gpio
+        esp_timer esp_websocket_client esp_driver_gpio lua
 )
+
+if(CONFIG_MIMI_BENCHMARK)
+    target_sources(${COMPONENT_LIB} PRIVATE "experiment_probe.c")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE MIMI_MEMORY_EXPERIMENTS=1)
+endif()
