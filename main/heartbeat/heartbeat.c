@@ -21,6 +21,8 @@ static const char *TAG = "heartbeat";
 
 static TimerHandle_t s_heartbeat_timer = NULL;
 
+static EventGroupHandle_t s_heartbeat_group;
+
 /* ── Content check ────────────────────────────────────────────── */
 
 /**
@@ -105,11 +107,12 @@ static bool heartbeat_send(void)
     return true;
 }
 
-/* ── Timer callback ───────────────────────────────────────────── */
-
-static void heartbeat_timer_callback(TimerHandle_t xTimer)
+/**
+ * An event listener to simplify work of `heartbeat_timer_callback()`.
+ * It waits for the signal from `heartbeat_timer_callback` to send heartbeat
+ */
+static void heartbeat_maintenance(void)
 {
-    (void)xTimer;
 
     /* Slot memory buffers writes to spare the flash write life, so force a
        flush here. The threshold flush handles batching within a busy period;
@@ -125,14 +128,34 @@ static void heartbeat_timer_callback(TimerHandle_t xTimer)
         ESP_LOGI(TAG, "event rollup collapsed %u rows", (unsigned)collapsed);
     }
     event_flush();
+}
 
-    heartbeat_send();
+static void heartbeat_send_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        xEventGroupWaitBits(s_heartbeat_group, HEARTBEAT_SEND_BIT, pdTRUE, pdFALSE, portMAX_DELAY);
+        heartbeat_maintenance();
+        heartbeat_send();
+    }
+}
+
+static void heartbeat_timer_callback(TimerHandle_t xTimer)
+{
+    (void)xTimer;
+    xEventGroupSetBits(s_heartbeat_group, HEARTBEAT_SEND_BIT);
 }
 
 /* ── Public API ───────────────────────────────────────────────── */
 
 esp_err_t heartbeat_init(void)
 {
+    s_heartbeat_group = xEventGroupCreate();
+
+    if(s_heartbeat_group == NULL){
+        return ESP_FAIL;
+    }
+
     ESP_LOGI(TAG, "Heartbeat service initialized (file: %s, interval: %ds)",
              MIMI_HEARTBEAT_FILE, MIMI_HEARTBEAT_INTERVAL_MS / 1000);
     return ESP_OK;
@@ -140,6 +163,7 @@ esp_err_t heartbeat_init(void)
 
 esp_err_t heartbeat_start(void)
 {
+
     if (s_heartbeat_timer) {
         ESP_LOGW(TAG, "Heartbeat timer already running");
         return ESP_OK;
@@ -160,6 +184,11 @@ esp_err_t heartbeat_start(void)
 
     if (xTimerStart(s_heartbeat_timer, pdMS_TO_TICKS(1000)) != pdPASS) {
         ESP_LOGE(TAG, "Failed to start heartbeat timer");
+        return ESP_FAIL;
+    }
+
+    if(xTaskCreate(heartbeat_send_task, "heartbeat_send", 8 * 1024, NULL, 5, NULL) != pdPASS){
+        ESP_LOGE(TAG, "Failed to start hearbeat send task");
         return ESP_FAIL;
     }
 
