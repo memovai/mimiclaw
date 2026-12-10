@@ -1,3 +1,5 @@
+#include "esp_heap_caps.h"
+#include "experiment_probe.h"
 #include "tools/tool_files.h"
 #include "mimi_config.h"
 
@@ -10,9 +12,29 @@
 #include "esp_log.h"
 #include "cJSON.h"
 
+
+/* Large buffers here live in PSRAM; one big fwrite from PSRAM can come back short when
+   the flash driver cannot get an internal bounce buffer, so write through a small
+   internal buffer (see components/lua/src/lua_mod_storage.c). */
+static size_t fwrite_bounced(const char *data, size_t len, FILE *f)
+{
+    static char *bounce = NULL;
+    if (!bounce) bounce = heap_caps_malloc(4096, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!bounce) return fwrite(data, 1, len, f);
+    size_t wrote = 0;
+    while (wrote < len) {
+        size_t n = len - wrote < 4096 ? len - wrote : 4096;
+        memcpy(bounce, data + wrote, n);
+        size_t w = fwrite(bounce, 1, n, f);
+        wrote += w;
+        if (w != n) break;
+    }
+    return wrote;
+}
+
 static const char *TAG = "tool_files";
 
-#define MAX_FILE_SIZE (32 * 1024)
+#define MAX_FILE_SIZE (256 * 1024)
 
 /**
  * Validate that a path starts with MIMI_SPIFFS_BASE and contains no ".." traversal.
@@ -36,7 +58,9 @@ esp_err_t tool_read_file_execute(const char *input_json, char *output, size_t ou
 {
     cJSON *root = cJSON_Parse(input_json);
     if (!root) {
-        snprintf(output, output_size, "Error: invalid JSON input");
+        const char *ep = cJSON_GetErrorPtr();
+        snprintf(output, output_size, "Error: invalid JSON input (%d bytes, parse failed at byte %d near: %.40s)",
+                 (int)strlen(input_json), ep ? (int)(ep - input_json) : -1, ep ? ep : "");
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -47,6 +71,13 @@ esp_err_t tool_read_file_execute(const char *input_json, char *output, size_t ou
         return ESP_ERR_INVALID_ARG;
     }
 
+    /* Optional pagination so large files can be traversed without a single
+     * oversized read: offset = start byte, length = max bytes to return. */
+    cJSON *j_off = cJSON_GetObjectItem(root, "offset");
+    cJSON *j_len = cJSON_GetObjectItem(root, "length");
+    long offset = (j_off && cJSON_IsNumber(j_off)) ? (long)j_off->valuedouble : 0;
+    if (offset < 0 || dr_mode()==1) offset = 0;
+
     FILE *f = fopen(path, "r");
     if (!f) {
         snprintf(output, output_size, "Error: file not found: %s", path);
@@ -54,14 +85,39 @@ esp_err_t tool_read_file_execute(const char *input_json, char *output, size_t ou
         return ESP_ERR_NOT_FOUND;
     }
 
-    size_t max_read = output_size - 1;
+    /* total size for the "more bytes" marker */
+    fseek(f, 0, SEEK_END);
+    long total = ftell(f);
+    if (fseek(f, offset, SEEK_SET) != 0) offset = total;
+
+    /* leave room for a trailing truncation marker */
+    const size_t MARKER_ROOM = 96;
+    size_t budget = output_size > MARKER_ROOM + 1 ? output_size - 1 - MARKER_ROOM : output_size - 1;
+    size_t max_read = budget;
     if (max_read > MAX_FILE_SIZE) max_read = MAX_FILE_SIZE;
+    if (dr_mode() && max_read > 8192) max_read=8192;
+    if (dr_mode()!=1 && j_len && cJSON_IsNumber(j_len)) {
+        long want = (long)j_len->valuedouble;
+        if (want >= 0 && (size_t)want < max_read) max_read = (size_t)want;
+    }
 
     size_t n = fread(output, 1, max_read, f);
     output[n] = '\0';
     fclose(f);
 
-    ESP_LOGI(TAG, "read_file: %s (%d bytes)", path, (int)n);
+    long end = offset + (long)n;
+    if (end < total && dr_mode()!=1) {
+        /* explicit marker replaces the old silent truncation */
+        snprintf(output + n, output_size - n,
+                 "\n[truncated: returned bytes %ld-%ld of %ld; call read_file with offset=%ld to continue]",
+                 offset, end, total, end);
+    } else if (end < total && coverage_mode()) {
+        /* coverage experiment: mark the prefix, no paging capability added */
+        snprintf(output + n, output_size - n, "\n[truncated: showing bytes %ld-%ld of %ld]",
+                 offset, end - 1, total);
+    }
+
+    ESP_LOGI(TAG, "read_file: %s (%d bytes from offset %ld/%ld)", path, (int)n, offset, total);
     cJSON_Delete(root);
     return ESP_OK;
 }
@@ -72,7 +128,9 @@ esp_err_t tool_write_file_execute(const char *input_json, char *output, size_t o
 {
     cJSON *root = cJSON_Parse(input_json);
     if (!root) {
-        snprintf(output, output_size, "Error: invalid JSON input");
+        const char *ep = cJSON_GetErrorPtr();
+        snprintf(output, output_size, "Error: invalid JSON input (%d bytes, parse failed at byte %d near: %.40s)",
+                 (int)strlen(input_json), ep ? (int)(ep - input_json) : -1, ep ? ep : "");
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -98,7 +156,7 @@ esp_err_t tool_write_file_execute(const char *input_json, char *output, size_t o
     }
 
     size_t len = strlen(content);
-    size_t written = fwrite(content, 1, len, f);
+    size_t written = fwrite_bounced(content, len, f);
     fclose(f);
 
     if (written != len) {
@@ -119,7 +177,9 @@ esp_err_t tool_edit_file_execute(const char *input_json, char *output, size_t ou
 {
     cJSON *root = cJSON_Parse(input_json);
     if (!root) {
-        snprintf(output, output_size, "Error: invalid JSON input");
+        const char *ep = cJSON_GetErrorPtr();
+        snprintf(output, output_size, "Error: invalid JSON input (%d bytes, parse failed at byte %d near: %.40s)",
+                 (int)strlen(input_json), ep ? (int)(ep - input_json) : -1, ep ? ep : "");
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -206,9 +266,14 @@ esp_err_t tool_edit_file_execute(const char *input_json, char *output, size_t ou
         return ESP_FAIL;
     }
 
-    fwrite(result, 1, total, f);
+    size_t wrote = fwrite_bounced(result, total, f);
     fclose(f);
     free(result);
+    if (wrote != total) {
+        snprintf(output, output_size, "Error: wrote %d of %d bytes to %s", (int)wrote, (int)total, path);
+        cJSON_Delete(root);
+        return ESP_FAIL;
+    }
 
     snprintf(output, output_size, "OK: edited %s (replaced %d bytes with %d bytes)", path, (int)old_len, (int)new_len);
     ESP_LOGI(TAG, "edit_file: %s", path);

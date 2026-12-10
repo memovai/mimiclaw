@@ -35,12 +35,14 @@ Telegramでメッセージを送ると、ESP32-S3がWiFi経由で受信し、エ
 
 ## クイックスタート
 
+評価条件と測定結果は [Benchmarks](README.md#benchmarks) を参照してください。
+
 ### 必要なもの
 
 - **ESP32-S3開発ボード**（16MB Flash + 8MB PSRAM搭載、例：小智AIボード、約$10）
 - **USB Type-Cケーブル**
 - **Telegram Botトークン** — Telegramで[@BotFather](https://t.me/BotFather)に話しかけて作成
-- An **Anthropic API key** — from [console.anthropic.com](https://console.anthropic.com), an **OpenAI API key** — from [platform.openai.com](https://platform.openai.com), or a **MiniMax API key** — from [platform.minimax.io](https://platform.minimax.io) (global) or [platform.minimaxi.com](https://platform.minimaxi.com) (China); MiniMax exposes an OpenAI-compatible endpoint, default model `MiniMax-M3.1-Flash` (`MiniMax-M3` also available)
+- Anthropic、OpenAI、Gemini、MiniMax のいずれかの API キー。MiniMax のキーは[グローバル版](https://platform.minimax.io)または[中国版](https://platform.minimaxi.com)で取得できます。
 
 ### インストール
 
@@ -168,10 +170,10 @@ idf.py -p PORT flash monitor
 ```
 mimi> wifi_set MySSID MyPassword   # WiFiネットワークを変更
 mimi> set_tg_token 123456:ABC...   # Telegram Botトークンを変更
-mimi> set_api_key sk-ant-api03-... # APIキーを変更（AnthropicまたはOpenAI）
-mimi> set_model_provider openai    # プロバイダーを切替（anthropic|openai|minimax）
+mimi> set_api_key sk-ant-api03-... # APIキーを変更（Anthropic、OpenAI、Gemini、MiniMax）
+mimi> set_model_provider openai    # プロバイダーを切替（anthropic|openai|gemini|minimax）
 mimi> set_model gpt-4o             # LLMモデルを変更
-mimi> set_model MiniMax-M3.1-Flash # MiniMax default (also: MiniMax-M3)
+mimi> set_model MiniMax-M3.1-Flash # MiniMax の既定モデル。M4 は set_model MiniMax-M4 で選択
 mimi> set_minimax_region cn_zh     # MiniMaxリージョン（global_en|cn_zh）
 mimi> set_proxy 127.0.0.1 7897    # HTTPプロキシを設定
 mimi> clear_proxy                  # プロキシを削除

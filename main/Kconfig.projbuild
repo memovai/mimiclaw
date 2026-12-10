@@ -1,0 +1,9 @@
+menu "MimiClaw"
+    config MIMI_BENCHMARK
+        bool "Enable thesis benchmark firmware"
+        default n
+        help
+            Enable the WebSocket episode bridge, memory measurement commands
+            and resource probes. Suppress background messaging and scheduled
+            jobs to isolate benchmark turns on a dedicated test board.
+endmenu

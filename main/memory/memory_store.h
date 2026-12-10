@@ -15,6 +15,18 @@ esp_err_t memory_store_init(void);
 esp_err_t memory_read_long_term(char *buf, size_t size);
 
 /**
+ * Read the TAIL of long-term memory (MEMORY.md) into buffer.
+ *
+ * memory_read_long_term() returns the head, so once the file grows past the
+ * caller's buffer everything written afterwards is invisible with no marker.
+ * The tail keeps the most recent content and prefixes an explicit elision
+ * note when earlier content was dropped.
+ *
+ * @return ESP_OK on success, ESP_ERR_NOT_FOUND if file missing
+ */
+esp_err_t memory_read_long_term_tail(char *buf, size_t size);
+
+/**
  * Write content to long-term memory (MEMORY.md).
  */
 esp_err_t memory_write_long_term(const char *content);

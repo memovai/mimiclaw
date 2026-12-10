@@ -41,6 +41,41 @@ esp_err_t memory_read_long_term(char *buf, size_t size)
     return ESP_OK;
 }
 
+esp_err_t memory_read_long_term_tail(char *buf, size_t size)
+{
+    if (!buf || size == 0) return ESP_ERR_INVALID_ARG;
+    buf[0] = '\0';
+
+    FILE *f = fopen(MIMI_MEMORY_FILE, "r");
+    if (!f) return ESP_ERR_NOT_FOUND;
+
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return ESP_FAIL; }
+    long total = ftell(f);
+    if (total < 0) { fclose(f); return ESP_FAIL; }
+
+    const char *elided = "[earlier memory elided]\n";
+    size_t note_len = strlen(elided);
+    size_t room = size - 1;
+    size_t off = 0;
+
+    if ((size_t)total > room) {
+        /* Keep the newest bytes and say so, instead of silently dropping. */
+        if (room > note_len) {
+            memcpy(buf, elided, note_len);
+            off = note_len;
+            room -= note_len;
+        }
+        if (fseek(f, total - (long)room, SEEK_SET) != 0) { fclose(f); return ESP_FAIL; }
+    } else {
+        rewind(f);
+    }
+
+    size_t n = fread(buf + off, 1, room, f);
+    buf[off + n] = '\0';
+    fclose(f);
+    return ESP_OK;
+}
+
 esp_err_t memory_write_long_term(const char *content)
 {
     FILE *f = fopen(MIMI_MEMORY_FILE, "w");

@@ -74,8 +74,8 @@ Telegram App (User)
    a. Load session history from SPIFFS (JSONL)
    b. Build system prompt (SOUL.md + USER.md + MEMORY.md + recent notes + tool guidance)
    c. Build cJSON messages array (history + current message)
-   d. ReAct loop (max 10 iterations):
-      i.   Call Claude API via HTTPS (non-streaming, with tools array)
+   d. ReAct loop (bounded by MIMI_AGENT_MAX_TOOL_ITER and a wall-clock budget):
+      i.   Call the configured model endpoint via HTTPS with tool schemas
       ii.  Parse JSON response → text blocks + tool_use blocks
       iii. If stop_reason == "tool_use":
            - Execute each tool (e.g. web_search → Brave Search API)
@@ -168,6 +168,12 @@ main/
 
 ---
 
+## Thesis Runtime
+
+The profile store and event log live in `main/memory/`. L3 packs query-ranked records into a 2 KiB profile section. A shared PSRAM buffer holds each section while building the prompt. The model can request paged file reads or streaming CSV operations. A guarded plan calls the same registry as individual tools, checks each result and returns the completed steps on failure. Lua skills load their instructions and scripts from SPIFFS and run with a heap cap and a deadline.
+
+The optional benchmark build adds device-side selectors, resource sampling and a WebSocket bridge for host-simulated episodes. See the [benchmark guide](../experiments/README.md) for configurations and results.
+
 ## Memory Budget
 
 | Purpose                            | Location       | Size     |
@@ -225,7 +231,7 @@ Session files are JSONL (one JSON object per line):
 
 ## Configuration
 
-All configuration is done exclusively through `mimi_secrets.h` at build time. There is no runtime configuration — changing any setting requires `idf.py fullclean && idf.py build`.
+Build-time defaults come from `mimi_secrets.h`. The serial CLI and Wi-Fi onboarding portal can save runtime overrides in NVS.
 
 | Define                       | Description                             |
 |------------------------------|-----------------------------------------|
@@ -238,7 +244,7 @@ All configuration is done exclusively through `mimi_secrets.h` at build time. Th
 | `MIMI_SECRET_PROXY_PORT`    | HTTP proxy port (optional)              |
 | `MIMI_SECRET_SEARCH_KEY`    | Brave Search API key (optional)         |
 
-NVS is still initialized (required by ESP-IDF WiFi internals) but is not used for application configuration.
+The Lua and plan switches also use NVS. The benchmark build preset is selected at compile time.
 
 ---
 
@@ -325,7 +331,7 @@ When `stop_reason` is `"tool_use"`, the agent loop executes each tool and sends 
 {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_xxx", "content": "..."}]}
 ```
 
-The loop repeats until `stop_reason` is `"end_turn"` (max 10 iterations).
+The loop finishes on a final response or when the configured time or iteration budget is exhausted.
 
 ---
 
@@ -388,8 +394,8 @@ The CLI provides debug and maintenance commands only. All configuration is done 
 | `session/manager.py`        | `memory/session_mgr.c`         | JSONL per chat, ring buffer  |
 | `channels/telegram.py`      | `telegram/telegram_bot.c`      | Raw HTTP, no python-telegram-bot |
 | `bus/events.py` + `queue.py`| `bus/message_bus.c`            | FreeRTOS queues vs asyncio   |
-| `providers/litellm_provider.py` | `llm/llm_proxy.c`         | Direct Anthropic API only    |
-| `config/schema.py`          | `mimi_config.h` + `mimi_secrets.h` | Build-time secrets only  |
+| `providers/litellm_provider.py` | `llm/llm_proxy.c`         | Anthropic, OpenAI and Gemini |
+| `config/schema.py`          | `mimi_config.h` + `mimi_secrets.h` | Defaults with NVS overrides |
 | `cli/commands.py`           | `cli/serial_cli.c`             | esp_console REPL             |
 | `agent/tools/*`             | `tools/tool_registry.c` + `tool_web_search.c` | web_search via Brave API |
 | `agent/subagent.py`         | *(not yet implemented)*        | See TODO.md                  |

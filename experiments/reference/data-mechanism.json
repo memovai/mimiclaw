@@ -1,0 +1,356 @@
+{
+  "episodes": 36,
+  "tasks": [
+    "task_csv_cities_ranking",
+    "task_csv_stations_by_elevation",
+    "task_csv_cities_filter"
+  ],
+  "cells": [
+    {
+      "task": "task_csv_cities_ranking",
+      "arm": 1,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "calls": [
+        3,
+        3,
+        3
+      ],
+      "request_bytes": [
+        33966,
+        33970,
+        34057
+      ],
+      "elapsed_s": [
+        22.580896139144897,
+        21.352663040161133,
+        24.31907892227173
+      ]
+    },
+    {
+      "task": "task_csv_cities_ranking",
+      "arm": 2,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.14285714285714285,
+        0.14285714285714285,
+        0.0
+      ],
+      "calls": [
+        6,
+        11,
+        9
+      ],
+      "request_bytes": [
+        258744,
+        474191,
+        342918
+      ],
+      "elapsed_s": [
+        43.935725927352905,
+        58.96887493133545,
+        47.7689163684845
+      ]
+    },
+    {
+      "task": "task_csv_cities_ranking",
+      "arm": 3,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.7142857142857143,
+        0.5714285714285714,
+        0.42857142857142855
+      ],
+      "calls": [
+        6,
+        6,
+        6
+      ],
+      "request_bytes": [
+        120537,
+        127949,
+        135693
+      ],
+      "elapsed_s": [
+        45.63892602920532,
+        50.17292904853821,
+        48.90619897842407
+      ]
+    },
+    {
+      "task": "task_csv_cities_ranking",
+      "arm": 4,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.42857142857142855,
+        0.42857142857142855,
+        0.42857142857142855
+      ],
+      "calls": [
+        7,
+        7,
+        7
+      ],
+      "request_bytes": [
+        139449,
+        118761,
+        118691
+      ],
+      "elapsed_s": [
+        52.37323594093323,
+        51.942198038101196,
+        51.35718083381653
+      ]
+    },
+    {
+      "task": "task_csv_stations_by_elevation",
+      "arm": 1,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "calls": [
+        5,
+        5,
+        5
+      ],
+      "request_bytes": [
+        86360,
+        86856,
+        86370
+      ],
+      "elapsed_s": [
+        21.137296199798584,
+        23.096827745437622,
+        21.91862201690674
+      ]
+    },
+    {
+      "task": "task_csv_stations_by_elevation",
+      "arm": 2,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.3333333333333333,
+        0.5,
+        0.3333333333333333
+      ],
+      "calls": [
+        5,
+        6,
+        5
+      ],
+      "request_bytes": [
+        105103,
+        128738,
+        105533
+      ],
+      "elapsed_s": [
+        35.08314919471741,
+        39.414031744003296,
+        39.35203814506531
+      ]
+    },
+    {
+      "task": "task_csv_stations_by_elevation",
+      "arm": 3,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.5,
+        0.8333333333333334,
+        0.6666666666666666
+      ],
+      "calls": [
+        6,
+        6,
+        6
+      ],
+      "request_bytes": [
+        113574,
+        132486,
+        155084
+      ],
+      "elapsed_s": [
+        46.46913194656372,
+        42.59359622001648,
+        48.08210468292236
+      ]
+    },
+    {
+      "task": "task_csv_stations_by_elevation",
+      "arm": 4,
+      "n": 3,
+      "complete_numeric_and_report": 3,
+      "numerical_section_fraction": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "calls": [
+        9,
+        6,
+        9
+      ],
+      "request_bytes": [
+        248265,
+        97967,
+        256670
+      ],
+      "elapsed_s": [
+        48.847031116485596,
+        39.33392095565796,
+        53.8656108379364
+      ]
+    },
+    {
+      "task": "task_csv_cities_filter",
+      "arm": 1,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "calls": [
+        7,
+        3,
+        3
+      ],
+      "request_bytes": [
+        145502,
+        36443,
+        36550
+      ],
+      "elapsed_s": [
+        41.68206191062927,
+        23.574019193649292,
+        24.196181058883667
+      ]
+    },
+    {
+      "task": "task_csv_cities_filter",
+      "arm": 2,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "calls": [
+        7,
+        13,
+        6
+      ],
+      "request_bytes": [
+        281156,
+        585028,
+        272744
+      ],
+      "elapsed_s": [
+        61.10239100456238,
+        91.20916986465454,
+        57.32176995277405
+      ]
+    },
+    {
+      "task": "task_csv_cities_filter",
+      "arm": 3,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.0,
+        0.0,
+        0.2
+      ],
+      "calls": [
+        7,
+        7,
+        7
+      ],
+      "request_bytes": [
+        224963,
+        229427,
+        234475
+      ],
+      "elapsed_s": [
+        71.64810681343079,
+        74.13476872444153,
+        75.64643502235413
+      ]
+    },
+    {
+      "task": "task_csv_cities_filter",
+      "arm": 4,
+      "n": 3,
+      "complete_numeric_and_report": 0,
+      "numerical_section_fraction": [
+        0.2,
+        0.0,
+        0.0
+      ],
+      "calls": [
+        7,
+        13,
+        8
+      ],
+      "request_bytes": [
+        225347,
+        758133,
+        256316
+      ],
+      "elapsed_s": [
+        74.62811970710754,
+        98.6075792312622,
+        74.62450098991394
+      ]
+    }
+  ],
+  "output_states": {
+    "1": {
+      "missing_numerical_output": 5,
+      "valid_json_with_incorrect_sections": 4,
+      "reports_created": 4
+    },
+    "2": {
+      "valid_json_with_incorrect_sections": 6,
+      "invalid_numerical_json": 2,
+      "missing_numerical_output": 1,
+      "reports_created": 8
+    },
+    "3": {
+      "valid_json_with_incorrect_sections": 7,
+      "invalid_numerical_json": 2,
+      "reports_created": 9
+    },
+    "4": {
+      "valid_json_with_incorrect_sections": 4,
+      "all_numerical_sections_correct": 3,
+      "invalid_numerical_json": 2,
+      "reports_created": 9
+    }
+  },
+  "resolved_model_ids_by_episode": {
+    "gpt-5.4-2026-03-05": 36
+  },
+  "source_hashes": {
+    "data-runs.jsonl": "2dc8d21967e9de58b89fa8123c1c061cd7988f802473d5b1d7c10103cf96b22f",
+    "schedule.json": "9e3898799646df27f2f3d4284afbca98f7c65258dd9ce17f7c6e4de58c45af82",
+    "oracle.py": "bb2261abd5054255e975709cf89b1a1e674d004888edc4b90fd06b7407a3039e",
+    "oracle-manifest.json": "eb3cde657613b0895a0cd82d17859610efc1ad3fcade00ace90d47b5c2906c6d"
+  },
+  "audit": "Root regraded all saved JSON outputs and checked cohort, prompts, schemas and input hashes."
+}
