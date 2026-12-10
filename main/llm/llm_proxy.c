@@ -3,6 +3,7 @@
 #include "mimi_config.h"
 #include "proxy/http_proxy.h"
 
+#include <inttypes.h>
 #include <string.h>
 #include <stdlib.h>
 #include "esp_log.h"
@@ -17,13 +18,16 @@ static const char *TAG = "llm";
 
 #define LLM_API_KEY_MAX_LEN 320
 #define LLM_MODEL_MAX_LEN   64
+#define LLM_REGION_MAX_LEN  16
 #define LLM_DUMP_MAX_BYTES   (16 * 1024)
 #define LLM_DUMP_CHUNK_BYTES 320
 
 static char s_api_key[LLM_API_KEY_MAX_LEN] = {0};
 static float s_temperature = -1.0f;   /* <0: provider default */
 static char s_model[LLM_MODEL_MAX_LEN] = MIMI_LLM_DEFAULT_MODEL;
+static bool s_model_configured = false;
 static char s_provider[16] = MIMI_LLM_PROVIDER_DEFAULT;
+static char s_minimax_region[LLM_REGION_MAX_LEN] = MIMI_MINIMAX_REGION_DEFAULT;
 /* OpenAI-compatible endpoint override (for Gemini/other OpenAI-compat APIs).
    host: bare hostname; url: full https URL; path: request path for proxy mode. */
 static char s_oai_host[80] = "api.openai.com";
@@ -233,6 +237,26 @@ static bool provider_is_openai(void)
     return strcmp(s_provider, "openai") == 0 || provider_is_gemini();
 }
 
+static bool provider_is_minimax(void)
+{
+    return strcmp(s_provider, "minimax") == 0;
+}
+
+/* MiniMax speaks the OpenAI-compatible chat-completions protocol, so every
+ * branch that asks "is this provider OpenAI-shaped?" must also count MiniMax. */
+static bool provider_is_openai_compat(void)
+{
+    return provider_is_openai() || provider_is_minimax();
+}
+
+/* MiniMax is reachable through two regional endpoints selected at runtime:
+ * "global_en" (api.minimax.io) and "cn_zh" (api.minimaxi.com). Any value other
+ * than "cn_zh" falls back to the global endpoint. */
+static bool minimax_region_is_cn(void)
+{
+    return strcmp(s_minimax_region, "cn_zh") == 0;
+}
+
 /* Both transports read the endpoint from these, so calling a second endpoint
    means redirecting them for the duration of the call. The agent loop is the
    only caller and it is single-threaded, so an override held across one request
@@ -246,12 +270,20 @@ static const char *llm_api_url(void)
        different providers; the override is how the embedding call reaches a
        second path on the same host. Both are needed. */
     if (s_url_override) return s_url_override;
+    if (provider_is_minimax()) {
+        return minimax_region_is_cn() ? MIMI_MINIMAX_API_URL_CN
+                                       : MIMI_MINIMAX_API_URL_GLOBAL;
+    }
     if (provider_is_gemini()) return MIMI_GEMINI_API_URL;
     return provider_is_openai() ? s_oai_url : MIMI_LLM_API_URL;
 }
 
 static const char *llm_api_host(void)
 {
+    if (provider_is_minimax()) {
+        return minimax_region_is_cn() ? MIMI_MINIMAX_API_HOST_CN
+                                       : MIMI_MINIMAX_API_HOST_GLOBAL;
+    }
     if (provider_is_gemini()) return MIMI_GEMINI_API_HOST;
     return provider_is_openai() ? s_oai_host : "api.anthropic.com";
 }
@@ -259,6 +291,7 @@ static const char *llm_api_host(void)
 static const char *llm_api_path(void)
 {
     if (s_path_override) return s_path_override;
+    if (provider_is_minimax()) return MIMI_MINIMAX_API_PATH;
     if (provider_is_gemini()) return MIMI_GEMINI_API_PATH;
     return provider_is_openai() ? s_oai_path : "/v1/messages";
 }
@@ -281,15 +314,21 @@ float llm_proxy_temperature(void)
 
 esp_err_t llm_proxy_init(void)
 {
+    s_model_configured = false;
+
     /* Start with build-time defaults */
     if (MIMI_SECRET_API_KEY[0] != '\0') {
         safe_copy(s_api_key, sizeof(s_api_key), MIMI_SECRET_API_KEY);
     }
     if (MIMI_SECRET_MODEL[0] != '\0') {
         safe_copy(s_model, sizeof(s_model), MIMI_SECRET_MODEL);
+        s_model_configured = true;
     }
     if (MIMI_SECRET_MODEL_PROVIDER[0] != '\0') {
         safe_copy(s_provider, sizeof(s_provider), MIMI_SECRET_MODEL_PROVIDER);
+    }
+    if (MIMI_SECRET_MINIMAX_REGION[0] != '\0') {
+        safe_copy(s_minimax_region, sizeof(s_minimax_region), MIMI_SECRET_MINIMAX_REGION);
     }
 
     /* NVS overrides take highest priority (set via CLI) */
@@ -304,11 +343,17 @@ esp_err_t llm_proxy_init(void)
         len = sizeof(model_tmp);
         if (nvs_get_str(nvs, MIMI_NVS_KEY_MODEL, model_tmp, &len) == ESP_OK && model_tmp[0]) {
             safe_copy(s_model, sizeof(s_model), model_tmp);
+            s_model_configured = true;
         }
         char provider_tmp[16] = {0};
         len = sizeof(provider_tmp);
         if (nvs_get_str(nvs, MIMI_NVS_KEY_PROVIDER, provider_tmp, &len) == ESP_OK && provider_tmp[0]) {
             safe_copy(s_provider, sizeof(s_provider), provider_tmp);
+        }
+        char region_tmp[LLM_REGION_MAX_LEN] = {0};
+        len = sizeof(region_tmp);
+        if (nvs_get_str(nvs, MIMI_NVS_KEY_MINIMAX_REGION, region_tmp, &len) == ESP_OK && region_tmp[0]) {
+            safe_copy(s_minimax_region, sizeof(s_minimax_region), region_tmp);
         }
         char oai_url[160] = {0}; len = sizeof(oai_url);
         if (nvs_get_str(nvs, "oai_url", oai_url, &len) == ESP_OK && oai_url[0]) {
@@ -326,8 +371,17 @@ esp_err_t llm_proxy_init(void)
         nvs_close(nvs);
     }
 
+    if (!s_model_configured && provider_is_minimax()) {
+        safe_copy(s_model, sizeof(s_model), MIMI_MINIMAX_DEFAULT_MODEL);
+    }
+
     if (s_api_key[0]) {
-        ESP_LOGI(TAG, "LLM proxy initialized (provider: %s, model: %s)", s_provider, s_model);
+        if (provider_is_minimax()) {
+            ESP_LOGI(TAG, "LLM proxy initialized (provider: %s, region: %s, model: %s)",
+                     s_provider, s_minimax_region, s_model);
+        } else {
+            ESP_LOGI(TAG, "LLM proxy initialized (provider: %s, model: %s)", s_provider, s_model);
+        }
     } else {
         ESP_LOGW(TAG, "No API key. Use CLI: set_api_key <KEY>");
     }
@@ -356,7 +410,7 @@ static esp_err_t ensure_client(void)
     /* Headers are stable for the life of the connection (endpoint + creds). */
     esp_http_client_set_method(s_client, HTTP_METHOD_POST);
     esp_http_client_set_header(s_client, "Content-Type", "application/json");
-    if (provider_is_openai()) {
+    if (provider_is_openai_compat()) {
         if (s_api_key[0]) {
             char auth[LLM_API_KEY_MAX_LEN + 16];
             snprintf(auth, sizeof(auth), "Bearer %s", s_api_key);
@@ -424,7 +478,7 @@ static esp_err_t llm_http_via_proxy(const char *post_data, resp_buf_t *rb, int *
     int body_len = strlen(post_data);
     char header[1024];
     int hlen = 0;
-    if (provider_is_openai()) {
+    if (provider_is_openai_compat()) {
         hlen = snprintf(header, sizeof(header),
             "POST %s HTTP/1.1\r\n"
             "Host: %s\r\n"
@@ -625,6 +679,13 @@ static cJSON *convert_messages_openai(const char *system_prompt, cJSON *messages
         cJSON *content = cJSON_GetObjectItem(msg, "content");
         if (!role || !cJSON_IsString(role)) continue;
 
+        /* Keep MiniMax reasoning and tool calls intact between tool turns. */
+        if (provider_is_minimax() && strcmp(role->valuestring, "assistant") == 0 &&
+            (cJSON_GetObjectItem(msg, "tool_calls") || cJSON_GetObjectItem(msg, "reasoning_content"))) {
+            cJSON_AddItemToArray(out, cJSON_Duplicate(msg, 1));
+            continue;
+        }
+
         if (content && cJSON_IsString(content)) {
             cJSON *m = cJSON_CreateObject();
             cJSON_AddStringToObject(m, "role", role->valuestring);
@@ -757,6 +818,8 @@ static cJSON *convert_messages_openai(const char *system_prompt, cJSON *messages
 
 void llm_response_free(llm_response_t *resp)
 {
+    cJSON_Delete(resp->assistant_message);
+    resp->assistant_message = NULL;
     free(resp->text);
     resp->text = NULL;
     resp->text_len = 0;
@@ -800,17 +863,17 @@ static void llm_stats_log(int64_t t_entry, int64_t t_start, int64_t t_end_http,
                           const llm_usage_t *u)
 {
     int64_t now = esp_timer_get_time();
-#define REL(t) ((t) ? ((t) - t_start) / 1000 : -1LL)
+#define REL(t) ((t) ? ((t) - t_start) / 1000 : (int64_t)-1)
     int64_t ttfb = rb->t_first_hdr ? REL(rb->t_first_hdr) : REL(rb->t_first_data);
     int64_t first_body = rb->t_first_data ? rb->t_first_data : rb->t_first_hdr;
-    int64_t transfer = (first_body && rb->t_finish) ? (rb->t_finish - first_body) / 1000 : -1LL;
-    ESP_LOGI(TAG, "LLM stats: call_ms=%lld connect_ms=%lld sent_ms=%lld ttfb_ms=%lld "
-             "transfer_ms=%lld build_ms=%lld parse_ms=%lld up_B=%u down_B=%u status=%d "
-             "prompt_tokens=%d completion_tokens=%d reasoning_tokens=%d total_tokens=%d t_us=%lld",
+    int64_t transfer = (first_body && rb->t_finish) ? (rb->t_finish - first_body) / 1000 : (int64_t)-1;
+    ESP_LOGI(TAG, "LLM stats: call_ms=%" PRId64 " connect_ms=%" PRId64 " sent_ms=%" PRId64 " ttfb_ms=%" PRId64 " "
+             "transfer_ms=%" PRId64 " build_ms=%" PRId64 " parse_ms=%" PRId64 " up_B=%u down_B=%u status=%d "
+             "prompt_tokens=%d completion_tokens=%d reasoning_tokens=%d total_tokens=%d t_us=%" PRId64,
              (t_end_http - t_start) / 1000, REL(rb->t_connected), REL(rb->t_sent), ttfb,
              transfer, (t_start - t_entry) / 1000, (now - t_end_http) / 1000,
              up, down, status, u->prompt, u->completion, u->reasoning, u->total,
-             (long long)t_start);
+             t_start);
 #undef REL
 }
 
@@ -828,7 +891,7 @@ static esp_err_t llm_chat_tools_impl(const char *system_prompt,
     /* Build request body (non-streaming) */
     cJSON *body = cJSON_CreateObject();
     cJSON_AddStringToObject(body, "model", s_model);
-    if (provider_is_openai()) {
+    if (provider_is_openai_compat()) {
         cJSON_AddNumberToObject(body, "max_completion_tokens", MIMI_LLM_MAX_TOKENS);
     } else {
         cJSON_AddNumberToObject(body, "max_tokens", MIMI_LLM_MAX_TOKENS);
@@ -842,7 +905,10 @@ static esp_err_t llm_chat_tools_impl(const char *system_prompt,
         cJSON_AddNumberToObject(body, "temperature", s_temperature);
     }
 
-    if (provider_is_openai()) {
+    if (provider_is_openai_compat()) {
+        if (provider_is_minimax()) {
+            cJSON_AddBoolToObject(body, "reasoning_split", true);
+        }
         cJSON *openai_msgs = convert_messages_openai(system_prompt, messages);
         cJSON_AddItemToObject(body, "messages", openai_msgs);
 
@@ -895,10 +961,10 @@ static esp_err_t llm_chat_tools_impl(const char *system_prompt,
     int64_t call_ms = (t_end_http - t_start) / 1000;
     resource_mark("http_completed");
     /* E2: one machine-readable line per LLM call for latency/byte decomposition */
-    ESP_LOGI(TAG, "LLM call: %lld ms, status %d, %u B up, %u B down",
+    ESP_LOGI(TAG, "LLM call: %" PRId64 " ms, status %d, %u B up, %u B down",
              call_ms, status, up_bytes, (unsigned)rb.len);
     if (rb.t_connected && rb.t_first_hdr) {
-        ESP_LOGI(TAG, "LLM phases: connect %lld ms, ttfb %lld ms, transfer %lld ms",
+        ESP_LOGI(TAG, "LLM phases: connect %" PRId64 " ms, ttfb %" PRId64 " ms, transfer %" PRId64 " ms",
                  (rb.t_connected - t_start) / 1000,
                  (rb.t_first_hdr - rb.t_connected) / 1000,
                  (rb.t_finish ? (rb.t_finish - rb.t_first_data) / 1000 : 0));
@@ -934,7 +1000,7 @@ static esp_err_t llm_chat_tools_impl(const char *system_prompt,
     }
     llm_usage_parse(root, &usage);
 
-    if (provider_is_openai()) {
+    if (provider_is_openai_compat()) {
         cJSON *choices = cJSON_GetObjectItem(root, "choices");
         cJSON *choice0 = choices && cJSON_IsArray(choices) ? cJSON_GetArrayItem(choices, 0) : NULL;
         if (choice0) {
@@ -996,6 +1062,14 @@ static esp_err_t llm_chat_tools_impl(const char *system_prompt,
                     if (resp->call_count > 0) {
                         resp->tool_use = true;
                     }
+                }
+                if (provider_is_minimax()) {
+                    /* Only the parsed calls will acquire a matching tool result.
+                     * Preserve the provider's reasoning and all other message fields. */
+                    while (cJSON_IsArray(tool_calls) && cJSON_GetArrayItem(tool_calls, resp->call_count)) {
+                        cJSON_DeleteItemFromArray(tool_calls, resp->call_count);
+                    }
+                    resp->assistant_message = cJSON_DetachItemViaPointer(choice0, message);
                 }
             }
         }
@@ -1106,6 +1180,7 @@ esp_err_t llm_set_model(const char *model)
     nvs_close(nvs);
 
     safe_copy(s_model, sizeof(s_model), model);
+    s_model_configured = true;
     ESP_LOGI(TAG, "Model set to: %s", s_model);
     return ESP_OK;
 }
@@ -1138,9 +1213,28 @@ esp_err_t llm_set_provider(const char *provider)
     ESP_ERROR_CHECK(nvs_commit(nvs));
     nvs_close(nvs);
 
+    bool was_minimax = provider_is_minimax();
     safe_copy(s_provider, sizeof(s_provider), provider);
+    if (!s_model_configured && (provider_is_minimax() || was_minimax)) {
+        safe_copy(s_model, sizeof(s_model), provider_is_minimax()
+                  ? MIMI_MINIMAX_DEFAULT_MODEL : MIMI_LLM_DEFAULT_MODEL);
+    }
     llm_proxy_close_connection();  /* endpoint + auth scheme changed; rebuild */
     ESP_LOGI(TAG, "Provider set to: %s", s_provider);
+    return ESP_OK;
+}
+
+esp_err_t llm_set_minimax_region(const char *region)
+{
+    nvs_handle_t nvs;
+    ESP_ERROR_CHECK(nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs));
+    ESP_ERROR_CHECK(nvs_set_str(nvs, MIMI_NVS_KEY_MINIMAX_REGION, region));
+    ESP_ERROR_CHECK(nvs_commit(nvs));
+    nvs_close(nvs);
+
+    safe_copy(s_minimax_region, sizeof(s_minimax_region), region);
+    llm_proxy_close_connection();
+    ESP_LOGI(TAG, "MiniMax region set to: %s", s_minimax_region);
     return ESP_OK;
 }
 
