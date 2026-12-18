@@ -241,7 +241,7 @@ static const char ARG_SCHEMA_SRC[] =
 
 /* ── sandboxed state construction ──────────────────────────────── */
 
-static lua_State *new_sandbox(lua_ctx_t *c, const char *args_json)
+static lua_State *new_sandbox(lua_ctx_t *c, const char *args_json, bool local)
 {
     lua_State *L = lua_newstate(l_alloc, c);
     if (!L) return NULL;
@@ -271,11 +271,14 @@ static lua_State *new_sandbox(lua_ctx_t *c, const char *args_json)
     luaL_requiref(L, "json",    mimi_luaopen_json,    1); lua_pop(L, 1);
     luaL_requiref(L, "log",     mimi_luaopen_log,     1); lua_pop(L, 1);
     luaL_requiref(L, "timer",   luaopen_mimi_timer,   1); lua_pop(L, 1);
-    luaL_requiref(L, "storage", mimi_luaopen_storage, 1); lua_pop(L, 1);
-    luaL_requiref(L, "skill",   mimi_luaopen_skill,   1); lua_pop(L, 1);
+    if (!local) {
+        luaL_requiref(L, "storage", mimi_luaopen_storage, 1); lua_pop(L, 1);
+        luaL_requiref(L, "skill",   mimi_luaopen_skill,   1); lua_pop(L, 1);
+    }
 
     /* Externally registered modules (gpio, ...). */
     for (int i = 0; i < s_mod_count; i++) {
+        if (local && strcmp(s_mods[i].name, "gpio") != 0) continue;
         luaL_requiref(L, s_mods[i].name, s_mods[i].fn, 1);
         lua_pop(L, 1);
     }
@@ -354,7 +357,7 @@ esp_err_t mimi_lua_run(const char *path, const char *args_json,
     }
     c->max = MIMI_LUA_HEAP_MAX;
 
-    lua_State *L = new_sandbox(c, args_json);
+    lua_State *L = new_sandbox(c, args_json, false);
     if (!L) {
         snprintf(output, output_size, "Error: interpreter out of memory");
         heap_caps_free(c);
@@ -422,4 +425,26 @@ esp_err_t mimi_lua_run(const char *path, const char *args_json,
     lua_close(L);
     heap_caps_free(c);
     return ESP_OK;
+}
+
+/* An operator-approved source snapshot. No file loads, storage or tool bridge. */
+esp_err_t mimi_lua_run_local(const char *source, size_t len)
+{
+    if (!source || !len) return ESP_ERR_INVALID_ARG;
+    lua_ctx_t *c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!c) return ESP_ERR_NO_MEM;
+    c->max = MIMI_LUA_HEAP_MAX;
+    lua_State *L = new_sandbox(c, NULL, true);
+    if (!L) {
+        heap_caps_free(c);
+        return ESP_ERR_NO_MEM;
+    }
+    c->deadline_us = esp_timer_get_time() + (int64_t)MIMI_LUA_TIMEOUT_MS_DEFAULT * 1000;
+    int r = luaL_loadbufferx(L, source, len, "@offline", "t");
+    if (r == LUA_OK) r = lua_pcall(L, 0, 0, 0);
+    bool ok = r == LUA_OK && esp_timer_get_time() <= c->deadline_us;
+    if (!ok) ESP_LOGE(TAG, "Offline script failed or exceeded its deadline");
+    lua_close(L);
+    heap_caps_free(c);
+    return ok ? ESP_OK : ESP_FAIL;
 }
