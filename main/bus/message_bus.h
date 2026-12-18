@@ -26,7 +26,7 @@ esp_err_t message_bus_init(void);
 
 /**
  * Push a message to the inbound queue (towards Agent Loop).
- * The bus takes ownership of msg->content.
+ * The bus takes ownership of msg->content only on ESP_OK.
  */
 esp_err_t message_bus_push_inbound(const mimi_msg_t *msg);
 
@@ -38,7 +38,7 @@ esp_err_t message_bus_pop_inbound(mimi_msg_t *msg, uint32_t timeout_ms);
 
 /**
  * Push a message to the outbound queue (towards channels).
- * The bus takes ownership of msg->content.
+ * The bus takes ownership of msg->content only on ESP_OK.
  */
 esp_err_t message_bus_push_outbound(const mimi_msg_t *msg);
 

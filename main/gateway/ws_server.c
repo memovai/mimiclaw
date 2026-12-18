@@ -277,8 +277,16 @@ static esp_err_t ws_handler(httpd_req_t *req)
         strncpy(msg.channel, MIMI_CHAN_WEBSOCKET, sizeof(msg.channel) - 1);
         strncpy(msg.chat_id, chat_id, sizeof(msg.chat_id) - 1);
         msg.content = strdup(content->valuestring);
-        if (msg.content) {
-            message_bus_push_inbound(&msg);
+        if (!msg.content || message_bus_push_inbound(&msg) != ESP_OK) {
+            free(msg.content);
+            cJSON_Delete(root);
+            static const char busy[] = "{\"type\":\"error\",\"code\":\"busy\",\"retryable\":true}";
+            httpd_ws_frame_t reply = {
+                .type = HTTPD_WS_TYPE_TEXT,
+                .payload = (uint8_t *)busy,
+                .len = sizeof(busy) - 1,
+            };
+            return httpd_ws_send_frame(req, &reply);
         }
     }
 

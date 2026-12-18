@@ -260,12 +260,10 @@ static void cron_process_due_jobs(void)
         strncpy(msg.chat_id, job->chat_id, sizeof(msg.chat_id) - 1);
         msg.content = strdup(job->message);
 
-        if (msg.content) {
-            esp_err_t err = message_bus_push_inbound(&msg);
-            if (err != ESP_OK) {
-                ESP_LOGW(TAG, "Failed to push cron message: %s", esp_err_to_name(err));
-                free(msg.content);
-            }
+        if (!msg.content || message_bus_push_inbound(&msg) != ESP_OK) {
+            ESP_LOGW(TAG, "Cannot queue cron job %s, retrying next check", job->id);
+            free(msg.content);
+            continue;  /* Leave one-shot and recurring jobs due. */
         }
 
         /* Update state */

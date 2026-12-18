@@ -254,11 +254,9 @@ static char *tg_api_call(const char *method, const char *post_data)
     return tg_api_call_direct(method, post_data);
 }
 
-static bool tg_response_is_ok(const char *resp, const char **out_desc)
+static bool tg_response_is_ok(const char *resp, char *description, size_t size)
 {
-    if (out_desc) {
-        *out_desc = NULL;
-    }
+    description[0] = '\0';
     if (!resp) {
         return false;
     }
@@ -267,10 +265,10 @@ static bool tg_response_is_ok(const char *resp, const char **out_desc)
     if (root) {
         cJSON *ok_field = cJSON_GetObjectItem(root, "ok");
         bool ok = cJSON_IsTrue(ok_field);
-        if (!ok && out_desc) {
+        if (!ok) {
             cJSON *desc = cJSON_GetObjectItem(root, "description");
             if (desc && cJSON_IsString(desc)) {
-                *out_desc = desc->valuestring;
+                snprintf(description, size, "%s", desc->valuestring);
             }
         }
         cJSON_Delete(root);
@@ -351,23 +349,17 @@ static void process_updates(const char *json_str)
         if (cJSON_IsNumber(update_id)) {
             uid = (int64_t)update_id->valuedouble;
         }
-        if (uid >= 0) {
-            if (uid < s_update_offset) {
-                continue;
-            }
-            s_update_offset = uid + 1;
-            save_update_offset_if_needed(false);
-        }
+        if (uid < s_update_offset) continue;
 
         /* Extract message */
         cJSON *message = cJSON_GetObjectItem(update, "message");
-        if (!message) continue;
+        if (!message) goto acknowledge;
 
         cJSON *text = cJSON_GetObjectItem(message, "text");
-        if (!text || !cJSON_IsString(text)) continue;
+        if (!text || !cJSON_IsString(text)) goto acknowledge;
 
         cJSON *chat = cJSON_GetObjectItem(message, "chat");
-        if (!chat) continue;
+        if (!chat) goto acknowledge;
 
         /* In groups, only react when @mentioned or replied to */
         cJSON *chat_type = cJSON_GetObjectItem(chat, "type");
@@ -390,11 +382,11 @@ static void process_updates(const char *json_str)
                 addressed = from_id && cJSON_IsNumber(from_id) &&
                             (int64_t)from_id->valuedouble == s_bot_id;
             }
-            if (!addressed) continue;
+            if (!addressed) goto acknowledge;
         }
 
         cJSON *chat_id = cJSON_GetObjectItem(chat, "id");
-        if (!chat_id) continue;
+        if (!chat_id) goto acknowledge;
 
         int msg_id_val = -1;
         cJSON *message_id = cJSON_GetObjectItem(message, "message_id");
@@ -409,17 +401,17 @@ static void process_updates(const char *json_str)
         } else if (cJSON_IsNumber(chat_id)) {
             snprintf(chat_id_str, sizeof(chat_id_str), "%.0f", chat_id->valuedouble);
         } else {
-            continue;
+            goto acknowledge;
         }
 
+        uint64_t msg_key = 0;
         if (msg_id_val >= 0) {
-            uint64_t msg_key = make_msg_key(chat_id_str, msg_id_val);
+            msg_key = make_msg_key(chat_id_str, msg_id_val);
             if (seen_msg_contains(msg_key)) {
                 ESP_LOGW(TAG, "Drop duplicate message update_id=%" PRId64 " chat=%s message_id=%d",
                          uid, chat_id_str, msg_id_val);
-                continue;
+                goto acknowledge;
             }
-            seen_msg_insert(msg_key);
         }
 
         ESP_LOGI(TAG, "Message update_id=%" PRId64 " message_id=%d from chat %s: %.40s...",
@@ -430,12 +422,19 @@ static void process_updates(const char *json_str)
         strncpy(msg.channel, MIMI_CHAN_TELEGRAM, sizeof(msg.channel) - 1);
         strncpy(msg.chat_id, chat_id_str, sizeof(msg.chat_id) - 1);
         msg.content = strdup(text->valuestring);
-        if (msg.content) {
-            if (message_bus_push_inbound(&msg) != ESP_OK) {
-                ESP_LOGW(TAG, "Inbound queue full, drop telegram message");
-                free(msg.content);
-            }
+        if (!msg.content || message_bus_push_inbound(&msg) != ESP_OK) {
+            free(msg.content);
+            /* A later offset would confirm this update too. Retry the entire
+             * unprocessed suffix on the next poll, without marking it seen. */
+            ESP_LOGW(TAG, "Cannot queue update %" PRId64 ", will retry", uid);
+            break;
         }
+        if (msg_id_val >= 0) seen_msg_insert(msg_key);
+
+acknowledge:
+        /* Includes intentionally ignored updates, e.g. non-text messages. */
+        s_update_offset = uid + 1;
+        save_update_offset_if_needed(false);
     }
 
     cJSON_Delete(root);
@@ -564,13 +563,13 @@ esp_err_t telegram_send_message(const char *chat_id, const char *text)
 
         int sent_ok = 0;
         bool markdown_failed = false;
+        char desc[128];
         if (resp) {
-            const char *desc = NULL;
-            sent_ok = tg_response_is_ok(resp, &desc);
+            sent_ok = tg_response_is_ok(resp, desc, sizeof(desc));
             if (!sent_ok) {
                 markdown_failed = true;
                 ESP_LOGI(TAG, "Markdown rejected by Telegram for %s: %s",
-                         chat_id, desc ? desc : "unknown");
+                         chat_id, desc[0] ? desc : "unknown");
             }
         }
 
@@ -591,10 +590,9 @@ esp_err_t telegram_send_message(const char *chat_id, const char *text)
                 char *resp2 = tg_api_call("sendMessage", json2);
                 free(json2);
                 if (resp2) {
-                    const char *desc2 = NULL;
-                    sent_ok = tg_response_is_ok(resp2, &desc2);
+                    sent_ok = tg_response_is_ok(resp2, desc, sizeof(desc));
                     if (!sent_ok) {
-                        ESP_LOGE(TAG, "Plain send failed: %s", desc2 ? desc2 : "unknown");
+                        ESP_LOGE(TAG, "Plain send failed: %s", desc[0] ? desc : "unknown");
                         ESP_LOGE(TAG, "Telegram raw response: %.300s", resp2);
                     }
                     free(resp2);
