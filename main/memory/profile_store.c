@@ -736,32 +736,38 @@ size_t profile_render(char *buf, size_t size, size_t budget, const char *query)
     return profile_render_counted(buf, size, budget, query, NULL, NULL);
 }
 
-size_t profile_render_counted(char *buf, size_t size, size_t budget,
-                              const char *query,
-                              size_t *out_shown, size_t *out_total)
+typedef struct {
+    int scores[PROFILE_MAX_SLOTS];
+    bool taken[PROFILE_MAX_SLOTS];
+} render_work_t;
+
+static size_t render_slots(char *buf, size_t size, size_t budget, const char *query,
+                           size_t *out_shown, size_t *out_total,
+                           profile_slot_t *slots, size_t count, render_work_t *work,
+                           profile_decision_fn report, void *ctx)
 {
     if (out_shown) *out_shown = 0;
-    if (out_total) *out_total = s_slots ? s_count : 0;
+    if (out_total) *out_total = slots ? count : 0;
     if (!buf || size == 0) return 0;
     buf[0] = '\0';
-    if (!s_slots || s_count == 0) return 0;
+    if (!slots || count == 0) return 0;
 
     if (budget > size - 1) budget = size - 1;
     size_t shown = 0;
 
     int64_t now = now_secs();
-    static int  scores[PROFILE_MAX_SLOTS];
-    static bool taken[PROFILE_MAX_SLOTS];
+    int *scores = work->scores;
+    bool *taken = work->taken;
 
-    for (size_t i = 0; i < s_count; i++) {
-        scores[i] = slot_score(&s_slots[i], query, now);
+    for (size_t i = 0; i < count; i++) {
+        scores[i] = slot_score(&slots[i], query, now);
         taken[i]  = false;
     }
 
     size_t off = 0;
-    for (size_t picked = 0; picked < s_count; picked++) {
+    for (size_t picked = 0; picked < count; picked++) {
         int best = -1;
-        for (size_t i = 0; i < s_count; i++) {
+        for (size_t i = 0; i < count; i++) {
             if (!taken[i] && (best < 0 || scores[i] > scores[best])) best = (int)i;
         }
         if (best < 0) break;
@@ -769,14 +775,14 @@ size_t profile_render_counted(char *buf, size_t size, size_t budget,
         /* Gather every sibling of the winner, so a storyline is presented
            whole and in order rather than as scattered near-duplicates. */
         char gk[PROFILE_KEY_MAX];
-        group_key(s_slots[best].key, gk, sizeof(gk));
+        group_key(slots[best].key, gk, sizeof(gk));
 
         int members[PROFILE_MAX_SLOTS];
         size_t n_members = 0;
-        for (size_t i = 0; i < s_count; i++) {
+        for (size_t i = 0; i < count; i++) {
             if (taken[i]) continue;
             char k[PROFILE_KEY_MAX];
-            group_key(s_slots[i].key, k, sizeof(k));
+            group_key(slots[i].key, k, sizeof(k));
             if (strcmp(k, gk) == 0) members[n_members++] = (int)i;
         }
         for (size_t i = 0; i < n_members; i++) taken[members[i]] = true;
@@ -785,10 +791,10 @@ size_t profile_render_counted(char *buf, size_t size, size_t budget,
            order decides how it reads. */
         for (size_t a = 1; a < n_members; a++) {
             int v = members[a];
-            char ka[11]; order_key(&s_slots[v], ka);
+            char ka[11]; order_key(&slots[v], ka);
             size_t b = a;
             while (b > 0) {
-                char kb[11]; order_key(&s_slots[members[b - 1]], kb);
+                char kb[11]; order_key(&slots[members[b - 1]], kb);
                 if (strcmp(kb, ka) <= 0) break;
                 members[b] = members[b - 1];
                 b--;
@@ -797,8 +803,10 @@ size_t profile_render_counted(char *buf, size_t size, size_t budget,
         }
 
         if (n_members == 1) {
-            const profile_slot_t *sl = &s_slots[members[0]];
+            const profile_slot_t *sl = &slots[members[0]];
             size_t need = strlen(sl->key) + strlen(sl->value) + 4;
+            if (report) report(sl->key, scores[best], lexical_overlap(query, sl),
+                               1, need, budget - off, ctx);
             if (off + need > budget) continue;
             int n = profile_key_is_free(sl->key)
                   ? snprintf(buf + off, size - off, "- %s\n", sl->value)
@@ -807,7 +815,7 @@ size_t profile_render_counted(char *buf, size_t size, size_t budget,
             if (n < 0 || (size_t)n >= size - off) break;
             off += (size_t)n;
             shown++;
-            if (s_slots[members[0]].hits < UINT32_MAX) s_slots[members[0]].hits++;
+            if (slots[members[0]].hits < UINT32_MAX) slots[members[0]].hits++;
             continue;
         }
 
@@ -815,17 +823,19 @@ size_t profile_render_counted(char *buf, size_t size, size_t budget,
            repeating the shared prefix on every line. */
         size_t need = strlen(gk) + 4;
         for (size_t i = 0; i < n_members; i++) {
-            const char *sfx = key_suffix(s_slots[members[i]].key, gk);
-            need += strlen(s_slots[members[i]].value) + 6
+            const char *sfx = key_suffix(slots[members[i]].key, gk);
+            need += strlen(slots[members[i]].value) + 6
                   + (sfx ? strlen(sfx) + 2 : 0);
         }
+        if (report) report(slots[best].key, scores[best], lexical_overlap(query, &slots[best]),
+                           n_members, need, budget - off, ctx);
         if (off + need > budget) continue;
 
         int n = snprintf(buf + off, size - off, "- %s:\n", gk);
         if (n < 0 || (size_t)n >= size - off) break;
         off += (size_t)n;
         for (size_t i = 0; i < n_members; i++) {
-            const profile_slot_t *sl = &s_slots[members[i]];
+            const profile_slot_t *sl = &slots[members[i]];
             /* Dropping the suffix saved the bytes of a repeated prefix and
                cost the label that made the fact answerable. Keeping it costs
                about eight bytes a line. */
@@ -836,13 +846,44 @@ size_t profile_render_counted(char *buf, size_t size, size_t budget,
             if (n < 0 || (size_t)n >= size - off) break;
             off += (size_t)n;
             shown++;
-            if (s_slots[members[i]].hits < UINT32_MAX) s_slots[members[i]].hits++;
+            if (slots[members[i]].hits < UINT32_MAX) slots[members[i]].hits++;
         }
     }
 
     buf[off] = '\0';
     if (out_shown) *out_shown = shown;
     return off;
+}
+
+size_t profile_render_counted(char *buf, size_t size, size_t budget,
+                              const char *query,
+                              size_t *out_shown, size_t *out_total)
+{
+    static render_work_t work;
+    return render_slots(buf, size, budget, query, out_shown, out_total,
+                        s_slots, s_count, &work, NULL, NULL);
+}
+
+esp_err_t profile_preview(char *buf, size_t size, size_t budget, const char *query,
+                          size_t *shown, size_t *total, profile_decision_fn report,
+                          void *ctx)
+{
+    if (!buf || !size) return ESP_ERR_INVALID_ARG;
+    buf[0] = '\0';
+    if (!s_slots) return ESP_ERR_INVALID_STATE;
+    /* Serial printing may block. Do not reuse the agent's working arrays or
+       let its next turn change the rows being explained during printing. */
+    size_t count = s_count;
+    struct preview {
+        render_work_t work;
+        profile_slot_t slots[];
+    } *copy = PROF_ALLOC(sizeof(struct preview) + count * sizeof(profile_slot_t));
+    if (!copy) return ESP_ERR_NO_MEM;
+    if (count) memcpy(copy->slots, s_slots, count * sizeof(profile_slot_t));
+    render_slots(buf, size, budget, query, shown, total, copy->slots, count,
+                 &copy->work, report, ctx);
+    free(copy);
+    return ESP_OK;
 }
 
 #ifdef MIMI_MEMORY_EXPERIMENTS
