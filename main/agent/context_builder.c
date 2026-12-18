@@ -2,6 +2,7 @@
 #include "context_builder.h"
 #include "mimi_config.h"
 #include "memory/memory_store.h"
+#include "memory/utf8_boundary.h"
 #include "tools/tool_registry.h"
 #include "memory/profile_store.h"
 #include "memory/mem_level.h"
@@ -11,9 +12,6 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
-#ifdef ESP_PLATFORM
-#include "esp_heap_caps.h"
-#endif
 #include <string.h>
 #include "esp_log.h"
 
@@ -77,7 +75,7 @@ static size_t append_file(char *buf, size_t size, size_t off,
     if (room > budget) room = budget;
 
     size_t n = fread(buf + off, 1, room, f);
-    off += n;
+    off += utf8_complete_prefix(buf + off, n);
     buf[off] = '\0';
     fclose(f);
     return off;
@@ -88,24 +86,26 @@ esp_err_t context_build_system_prompt(char *buf, size_t size)
     return context_build_system_prompt_for(buf, size, NULL);
 }
 
-/* The section buffers below were stack arrays totalling about 8 KB, which the
-   agent task could afford and the 4 KB console task could not: prompt_dump
-   silently produced a prompt with no memory in it. One shared scratch
-   allocation from PSRAM removes the stack dependence entirely. */
-#define CTX_SCRATCH_SIZE (MIMI_PROFILE_RENDER_BUDGET > MIMI_MEMORY_MD_BUDGET ? \
-                          MIMI_PROFILE_RENDER_BUDGET + 1 : MIMI_MEMORY_MD_BUDGET + 1)
-
-static char *ctx_scratch(void)
+/* Render directly into the caller's buffer. Reserve the header, newline
+ * and terminator before selection so only complete rows count as recalled. */
+static size_t section_room(size_t size, size_t off, const char *header, size_t cap)
 {
-    static char *s_scratch;
-    if (!s_scratch) {
-#ifdef ESP_PLATFORM
-        s_scratch = heap_caps_calloc(1, CTX_SCRATCH_SIZE, MALLOC_CAP_SPIRAM);
-#else
-        s_scratch = calloc(1, CTX_SCRATCH_SIZE);
-#endif
+    size_t overhead = strlen(header) + 2;
+    if (off >= size || size - off <= overhead) return 0;
+    size_t room = size - off - overhead;
+    return room < cap ? room : cap;
+}
+
+static size_t finish_section(char *buf, size_t off, const char *header, size_t n)
+{
+    if (n) {
+        size_t len = strlen(header);
+        memcpy(buf + off, header, len);
+        off += len + n;
+        buf[off++] = '\n';
     }
-    return s_scratch;
+    buf[off] = '\0';
+    return off;
 }
 
 esp_err_t context_build_system_prompt_for(char *buf, size_t size, const char *query)
@@ -116,8 +116,6 @@ esp_err_t context_build_system_prompt_for(char *buf, size_t size, const char *qu
             dr_mode()==4 ? " For tabular tasks, inspect columns first, then use csv_stats for whole-column statistics, csv_select for filtering/ranking, and csv_groupby for grouped aggregates. These operators scan the complete file and return compact results. Combine their outputs to satisfy every requested section; use paged read_file when a required calculation is unsupported." : "");
         return ESP_OK;
     }
-    char *scratch = ctx_scratch();
-    if (!scratch) return ESP_ERR_NO_MEM;
     size_t off = 0;
     buf[0] = '\0';
 
@@ -357,64 +355,44 @@ esp_err_t context_build_system_prompt_for(char *buf, size_t size, const char *qu
     off = append_file(buf, size, off, MIMI_SOUL_FILE, "Personality", 4096);
     off = append_file(buf, size, off, MIMI_USER_FILE, "User Info", 4096);
 
-    /* Slot memory, ranked against this turn's message under a fixed budget.
-       The same store renders differently for different turns. */
-    if (mem_level_slots_enabled() && s_recall_enabled) {
-        char *slots = scratch;
-        size_t shown = 0, total = 0;
-        size_t n = profile_render_counted(slots, CTX_SCRATCH_SIZE,
-                                          MIMI_PROFILE_RENDER_BUDGET, query,
-                                          &shown, &total);
-        if (n > 0) {
-            off = append_fmt(buf, size, off,
-                             "\n## What I know about you\n\n%s", slots);
-            /* Saying what did not fit turns a silently dropped fact into one
-               the model knows to go looking for. */
-            off = append_fmt(buf, size, off, "\n");
-            (void)shown; (void)total;
-        }
+    const char *header = "\n## What I know about you\n\n";
+    size_t room = section_room(size, off, header, MIMI_PROFILE_RENDER_BUDGET);
+    if (room && mem_level_slots_enabled() && s_recall_enabled) {
+        size_t n = profile_render_counted(buf + off + strlen(header), room + 1,
+                                          room, query, NULL, NULL);
+        off = finish_section(buf, off, header, n);
     }
 
-    /* Event log: what happened and when, which a replaced slot necessarily
-       forgets. Recent entries verbatim, older days as one digest line. */
-    if (mem_level_events_enabled() && s_recall_enabled) {
-        char *events = scratch;
-        size_t n = event_render(events, CTX_SCRATCH_SIZE, MIMI_EVENTS_RENDER_BUDGET);
-        if (n > 0) {
-            off = append_fmt(buf, size, off, "\n## Recent events\n\n%s\n", events);
-        }
+    header = "\n## Recent events\n\n";
+    room = section_room(size, off, header, MIMI_EVENTS_RENDER_BUDGET);
+    if (room && mem_level_events_enabled() && s_recall_enabled) {
+        size_t n = event_render(buf + off + strlen(header), room + 1, room);
+        off = finish_section(buf, off, header, n);
     }
 
-    /* Skills */
-    {
-        char *skills_buf = scratch;
-        size_t skills_len = skill_loader_build_summary(skills_buf, CTX_SCRATCH_SIZE);
-        if (skills_len > 0) {
-            off = append_fmt(buf, size, off,
-                "\n## Available Skills\n\n"
-                "Available skills (use read_file to load full instructions):\n%s\n",
-                skills_buf);
-        }
+    header = "\n## Available Skills\n\n"
+             "Available skills (use read_file to load full instructions):\n";
+    room = section_room(size, off, header, 4096);
+    if (room) {
+        size_t n = skill_loader_build_summary(buf + off + strlen(header), room + 1);
+        off = finish_section(buf, off, header, n);
     }
 
-    /* Legacy MEMORY.md, kept while the slot store is being evaluated against
-       it. Reads the TAIL, because the head is the oldest content and a
-       head-window silently hides everything written after the first window. */
-    {
-        char *mem_buf = scratch;
-        if (memory_read_long_term_tail(mem_buf, MIMI_MEMORY_MD_BUDGET + 1) == ESP_OK
-            && mem_buf[0]) {
-            off = append_fmt(buf, size, off, "\n## Notes to self\n\n%s\n", mem_buf);
-        }
+    /* Give the tail reader the actual space left, preserving the newest bytes. */
+    header = "\n## Notes to self\n\n";
+    room = section_room(size, off, header, MIMI_MEMORY_MD_BUDGET);
+    if (room && s_recall_enabled) {
+        char *out = buf + off + strlen(header);
+        esp_err_t err = memory_read_long_term_tail(out, room + 1);
+        off = finish_section(buf, off, header, err == ESP_OK ? strlen(out) : 0);
     }
 
-    /* Recent daily notes */
-    {
-        char *recent_buf = scratch;
-        if (memory_read_recent(recent_buf, MIMI_NOTES_BUDGET + 1, 3) == ESP_OK
-            && recent_buf[0]) {
-            off = append_fmt(buf, size, off, "\n## Recent Notes\n\n%s\n", recent_buf);
-        }
+    header = "\n## Recent Notes\n\n";
+    room = section_room(size, off, header, MIMI_NOTES_BUDGET);
+    if (room && s_recall_enabled) {
+        char *out = buf + off + strlen(header);
+        esp_err_t err = memory_read_recent(out, room + 1, 3);
+        off = finish_section(buf, off, header, err == ESP_OK ? strlen(out) : 0);
     }
 
     ESP_LOGI(TAG, "System prompt built: %d bytes (%d slots stored)",
