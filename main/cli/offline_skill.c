@@ -47,11 +47,19 @@ done:
     vTaskDelete(NULL);
 }
 
-static int offline_cmd(int argc, char **argv)
+const char *offline_skill_status(unsigned *runs)
 {
     static const char *const labels[] = {"idle", "active", "stopping", "failed"};
+    *runs = atomic_load(&completed);
+    return labels[atomic_load(&state)];
+}
+
+static int offline_cmd(int argc, char **argv)
+{
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) {
-        printf("offline %s, completed=%u\n", labels[atomic_load(&state)], atomic_load(&completed));
+        unsigned runs;
+        const char *label = offline_skill_status(&runs);
+        printf("offline %s, completed=%u\n", label, runs);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "stop")) {
