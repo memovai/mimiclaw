@@ -54,6 +54,8 @@ jobs:
           body: |
             ## Flashing Guide
 
+            **Data loss warning** — Both full installation methods below overwrite SPIFFS, including memory, sessions, jobs and custom skills. [Back up before upgrading](https://github.com/memovai/mimiclaw/blob/main/docs/FLASH_UPGRADE.md).
+
             ### 1. Merged firmware (easiest)
 
             Download `mimiclaw-full-${{ github.ref_name }}.bin` and flash with a single command:

@@ -139,6 +139,8 @@ cp main/mimi_secrets.h.example main/mimi_secrets.h
 
 ビルドとフラッシュ：
 
+> **全体の書き込みは初回のみ。** SPIFFS の記憶、会話、定期タスク、カスタムスキルも上書きされます。[更新前にバックアップしてください](docs/FLASH_UPGRADE.md)。互換性があり `ota_0` で起動している場合は、`idf.py -p PORT app-flash` でアプリのみ更新できます。
+
 ```bash
 # フルビルド（mimi_secrets.h変更後はfullclean必須）
 idf.py fullclean && idf.py build

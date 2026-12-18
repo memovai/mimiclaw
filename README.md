@@ -152,6 +152,8 @@ Edit `main/mimi_secrets.h`:
 
 Then build and flash:
 
+> **First install only.** Full flashing replaces SPIFFS, including memory, conversations, schedules and custom skills. [Back up before upgrading](docs/FLASH_UPGRADE.md). For a compatible device booting from `ota_0`, use `idf.py -p PORT app-flash` to update only the application.
+
 ```bash
 # Clean build (required after any mimi_secrets.h change)
 idf.py fullclean && idf.py build

@@ -49,7 +49,8 @@ static esp_err_t init_spiffs(void)
         .base_path = MIMI_SPIFFS_BASE,
         .partition_label = NULL,
         .max_files = 10,
-        .format_if_mount_failed = true,
+        /* This partition also contains user memory, sessions and jobs. */
+        .format_if_mount_failed = false,
     };
 
     esp_err_t ret = esp_vfs_spiffs_register(&conf);
@@ -128,7 +129,11 @@ void app_main(void)
     /* Phase 1: Core infrastructure */
     ESP_ERROR_CHECK(init_nvs());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    ESP_ERROR_CHECK(init_spiffs());
+    if (init_spiffs() != ESP_OK) {
+        ESP_LOGE(TAG, "Startup stopped. Back up SPIFFS before recovery. "
+                      "For a blank board, flash the complete image.");
+        return;
+    }
 
     /* Initialize subsystems */
     ESP_ERROR_CHECK(message_bus_init());

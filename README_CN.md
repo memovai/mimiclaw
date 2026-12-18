@@ -152,6 +152,8 @@ cp main/mimi_secrets.h.example main/mimi_secrets.h
 
 然后编译烧录：
 
+> **仅首次安装使用完整烧录。** 完整烧录会覆盖 SPIFFS 中的记忆、对话、定时任务和自定义技能。[升级前请先备份](docs/FLASH_UPGRADE.md)。设备从 `ota_0` 启动且分区和文件系统配置兼容时，可用 `idf.py -p PORT app-flash` 仅更新应用。
+
 ```bash
 # 完整编译（修改 mimi_secrets.h 后必须 fullclean）
 idf.py fullclean && idf.py build
