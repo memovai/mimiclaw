@@ -6,6 +6,7 @@
 #include "memory/session_mgr.h"
 #include "tools/tool_registry.h"
 #include "gateway/ws_server.h"
+#include "gateway/activity.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -171,6 +172,7 @@ static cJSON *build_tool_results(const llm_response_t *resp, const mimi_msg_t *m
                      "split a long file across several write_file calls, or shorten the script.",
                      MIMI_LLM_MAX_TOKENS, (int)strlen(tool_input));
         } else {
+            activity_mark(ACTIVITY_TOOL);
             tool_registry_execute(call->name, tool_input, tool_output, tool_output_size);
         }
         free(patched_input);
@@ -396,6 +398,7 @@ static void agent_loop_task(void *arg)
             continue;
         }
 
+        activity_mark(ACTIVITY_CONTEXT);
         /* 1. Build system prompt */
         /* Pass the message so slot memory is ranked against this turn. */
         /* Leave space for routing instructions even with a full memory store. */
@@ -455,6 +458,7 @@ static void agent_loop_task(void *arg)
             llm_response_t resp;
             const char *tools_json = tool_registry_get_tools_json();
             experiment_api_calls++;
+            activity_mark(ACTIVITY_MODEL);
             err = llm_chat_tools(system_prompt, messages, tools_json, &resp);
 
             /* A transport failure on one call is not a reason to abandon a
@@ -470,6 +474,7 @@ static void agent_loop_task(void *arg)
                          esp_err_to_name(err), http_retry + 1, MIMI_AGENT_MAX_HTTP_RETRY);
                 vTaskDelay(pdMS_TO_TICKS(2000));
                 experiment_api_calls++;
+                activity_mark(ACTIVITY_MODEL);
                 err = llm_chat_tools(system_prompt, messages, tools_json, &resp);
             }
 
@@ -560,6 +565,7 @@ static void agent_loop_task(void *arg)
          * reused across this turn's tool iterations. */
         llm_proxy_close_connection();
 
+        activity_mark(ACTIVITY_REPLY);
         /* 5. Send response */
         if (final_text && final_text[0]) {
             /* Save to session (only user text + final assistant text) */
@@ -602,6 +608,7 @@ static void agent_loop_task(void *arg)
             }
         }
 
+        activity_mark(ACTIVITY_IDLE);
         /* Free inbound message content */
         free(msg.content);
 

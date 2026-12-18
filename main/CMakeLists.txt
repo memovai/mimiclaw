@@ -44,4 +44,7 @@ idf_component_register(
 if(CONFIG_MIMI_BENCHMARK)
     target_sources(${COMPONENT_LIB} PRIVATE "experiment_probe.c")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE MIMI_MEMORY_EXPERIMENTS=1)
+else()
+    target_sources(${COMPONENT_LIB} PRIVATE "gateway/activity.c")
+    target_add_binary_data(${COMPONENT_LIB} "gateway/activity.html" TEXT)
 endif()
