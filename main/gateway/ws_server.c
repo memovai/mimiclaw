@@ -1,4 +1,5 @@
 #include "ws_server.h"
+#include "activity.h"
 #include "mimi_config.h"
 #include "bus/message_bus.h"
 
@@ -323,6 +324,11 @@ esp_err_t ws_server_start(void)
     };
     httpd_register_uri_handler(s_server, &ws_uri);
 
+#if !MIMI_BENCHMARK_ENABLED
+    if (activity_register(s_server) != ESP_OK) {
+        ESP_LOGW(TAG, "Live activity unavailable");
+    }
+#endif
     ESP_LOGI(TAG, "WebSocket server started on port %d", MIMI_WS_PORT);
     return ESP_OK;
 }

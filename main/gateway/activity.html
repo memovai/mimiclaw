@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>MimiClaw · Live activity</title>
+<style>
+*{box-sizing:border-box}body{background:#121718;color:#f3f5ed;margin:0;font:16px system-ui,sans-serif}
+main{max-width:840px;margin:auto;padding:5vh 5vw}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:1em}
+header{font-weight:700;letter-spacing:-.04em;font-size:22px}small,footer,span{color:#a2b3af;font:13px monospace}
+#link[data-live=yes]{color:#a0edca}section{padding:3em 0;border-bottom:1px solid #374442}
+h1{font-size:clamp(34px,7vw,60px);letter-spacing:-.055em;margin:.2em 0}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1rem;padding:2em 0}
+b{display:block;font-size:clamp(22px,4vw,36px);font-variant-numeric:tabular-nums}
+svg{width:100%;height:104px;margin:1em 0;background:repeating-linear-gradient(#273332 0 1px,transparent 1px 25%)}
+polyline{stroke:#94e6c0;fill:none;stroke-width:2;vector-effect:non-scaling-stroke}
+footer{margin-top:2em;flex-wrap:wrap}#stage{color:#ffd2ac}
+@media(max-width:480px){.grid{gap:.4rem}small,span,footer{font-size:12px}section{padding:2em 0}}
+</style>
+<main>
+<header>MimiClaw <span id="link" role="status">Connecting…</span></header>
+<section><small>AGENT ACTIVITY</small><h1 id="stage">Waiting for device</h1><span id="uptime">—</span></section>
+<div class="grid">
+<div><small>Turns</small><b id="turns">—</b></div>
+<div><small>Model calls</small><b id="calls">—</b></div>
+<div><small>Tool calls</small><b id="tools">—</b></div>
+</div>
+<div class="row"><small>Free internal RAM</small><strong id="internal">—</strong></div>
+<svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-label="Free internal memory over recent samples"><polyline id="plot"/></svg>
+<div class="row"><small>Free PSRAM</small><strong id="psram">—</strong></div>
+<footer><span>Totals since boot</span><span>Up to 60 samples · 2s interval</span></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id), samples=[];
+let last=-1;
+function render(m){
+  if(m.uptime<last)samples.length=0;
+  last=m.uptime;
+  samples.push(m.internal);
+  if(samples.length>60)samples.shift();
+  const peak=Math.max(1,...samples);
+  el('plot').setAttribute('points',samples.map((v,i)=>[300-(samples.length-1-i)*5,98-94*v/peak].join(',')).join(' '));
+  for(const k of ['stage','turns','calls','tools'])el(k).textContent=m[k];
+  el('internal').textContent=(m.internal/1024).toFixed(1)+' KiB';
+  el('psram').textContent=(m.psram/1048576).toFixed(2)+' MiB';
+  el('uptime').textContent='Up '+Math.floor(last/3600)+'h '+Math.floor(last/60%60)+'m '+last%60+'s';
+  el('link').textContent='● Live';
+  el('link').dataset.live='yes';
+}
+async function poll(){
+  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),5000);
+  try{
+    const res=await fetch('/live.json',{signal:controller.signal,cache:'no-store'});
+    if(!res.ok)throw Error();
+    render(await res.json());
+  }catch{
+    el('link').textContent='Offline · Retrying';
+    el('link').dataset.live='no';
+    el('stage').textContent='No connection';
+  }finally{clearTimeout(timer);setTimeout(poll,2000)}
+}
+poll();
+</script>
+</html>
