@@ -34,7 +34,7 @@ static mimi_tool_t s_tools[MAX_TOOLS];
 /* Runtime switch for the scripted-skill tier. An arm that removes Lua must
    also remove the model's ability to reach it, so lua_* tools are neither
    advertised nor executable while this is off. */
-static bool s_lua_enabled = true;
+static _Atomic bool s_lua_enabled = true;
 static bool is_lua_tool(const mimi_tool_t *t) { return strncmp(t->name, "lua_", 4) == 0; }
 void tool_registry_set_lua_enabled(bool on)
 {
