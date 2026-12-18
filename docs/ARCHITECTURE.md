@@ -132,7 +132,7 @@ main/
 │   ├── memory_store.h      Long-term + daily memory API
 │   ├── memory_store.c      MEMORY.md read/write, daily .md append/read
 │   ├── session_mgr.h       Per-chat session API
-│   └── session_mgr.c       JSONL session files, ring buffer history
+│   └── session_mgr.c       JSONL session files, reverse history scan
 │
 ├── gateway/
 │   ├── ws_server.h         WebSocket server API
@@ -220,6 +220,15 @@ SPIFFS is a flat filesystem — no real directories. Files use path-like names.
 /spiffs/memory/2026-02-05.md    Daily notes (one file per day)
 /spiffs/sessions/tg_12345.jsonl Session history (one file per Telegram chat)
 ```
+
+By default, history is retained until cleared. In `idf.py menuconfig` under
+**MimiClaw**, set `CONFIG_MIMI_SESSION_ROTATE_KIB` to a positive value to
+limit each chat to an active file and one previous generation (`.prev`).
+For example, 256 keeps roughly 512 KiB per chat. A large existing file
+survives the first rotation and individual records are never split.
+**The oldest generation is discarded at the next rotation.** Back up
+before enabling. Disabling rotation keeps the previous generation readable.
+History scans backwards across both files. `session_clear` removes both.
 
 Session files are JSONL (one JSON object per line):
 ```json
@@ -391,7 +400,7 @@ The CLI provides debug and maintenance commands only. All configuration is done 
 | `agent/loop.py`             | `agent/agent_loop.c`           | ReAct loop with tool use     |
 | `agent/context.py`          | `agent/context_builder.c`      | Loads SOUL.md + USER.md + memory + tool guidance |
 | `agent/memory.py`           | `memory/memory_store.c`        | MEMORY.md + daily notes      |
-| `session/manager.py`        | `memory/session_mgr.c`         | JSONL per chat, ring buffer  |
+| `session/manager.py`        | `memory/session_mgr.c`         | JSONL per chat, reverse scan  |
 | `channels/telegram.py`      | `telegram/telegram_bot.c`      | Raw HTTP, no python-telegram-bot |
 | `bus/events.py` + `queue.py`| `bus/message_bus.c`            | FreeRTOS queues vs asyncio   |
 | `providers/litellm_provider.py` | `llm/llm_proxy.c`         | Anthropic, OpenAI and Gemini |

@@ -53,5 +53,35 @@ int main(void)
     assert(!strcmp(message(arr, 0), "5"));
     assert(!strcmp(message(arr, 19), "24"));
     cJSON_Delete(arr);
-    puts("session history: PASS");
+    assert(session_clear("demo") == ESP_OK);
+    assert(session_clear("demo") == ESP_ERR_NOT_FOUND);
+    /* Five 28 KiB rows fit in two generations but exceed one. */
+    memset(text, 'z', 28000);
+    text[28000] = 0;
+    for (int i = 0; i < 9; ++i) {
+        text[0] = '0' + i;
+        assert(session_append("rotate", "user", text) == ESP_OK);
+    }
+    arr = session_get_history("rotate", 20);
+#if CONFIG_MIMI_SESSION_ROTATE_KIB
+    assert(cJSON_GetArraySize(arr) == 5);
+    assert(message(arr, 0)[0] == '4');
+    assert(message(arr, 4)[0] == '8');
+    cJSON_Delete(arr);
+    arr = session_get_history("rotate", 2);
+    assert(cJSON_GetArraySize(arr) == 2 && message(arr, 0)[0] == '7');
+    cJSON_Delete(arr);
+    /* Simulate an interruption after rename but before active file creation. */
+    assert(remove("tg_rotate.jsonl") == 0);
+    arr = session_get_history("rotate", 1);
+    assert(cJSON_GetArraySize(arr) == 1 && message(arr, 0)[0] == '7');
+#else
+    assert(cJSON_GetArraySize(arr) == 9);
+#endif
+    cJSON_Delete(arr);
+    assert(session_clear("rotate") == ESP_OK);
+    arr = session_get_history("rotate", 20);
+    assert(cJSON_GetArraySize(arr) == 0);
+    cJSON_Delete(arr);
+    printf("session history (rotation %d KiB): PASS\n", CONFIG_MIMI_SESSION_ROTATE_KIB);
 }
