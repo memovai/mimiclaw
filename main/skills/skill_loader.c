@@ -42,61 +42,64 @@ esp_err_t skill_loader_init(void)
 
 /* ── Build skills summary for system prompt ──────────────────── */
 
-/**
- * Parse first line as title: expects "# Title".
- * Writes the title (without "# " prefix) into out.
- */
-static void extract_title(const char *line, size_t len, char *out, size_t out_size)
+/* Leave room for every bundled entry in the 4 KiB summary. */
+#define SKILL_TITLE_SIZE 64
+#define SKILL_DESC_SIZE 105
+
+static char *trim(char *line)
 {
-    const char *start = line;
-    if (len >= 2 && line[0] == '#' && line[1] == ' ') {
-        start = line + 2;
-        len -= 2;
-    }
-
-    /* Trim trailing whitespace/newline */
-    while (len > 0 && (start[len - 1] == '\n' || start[len - 1] == '\r' || start[len - 1] == ' ')) {
-        len--;
-    }
-
-    size_t copy = len < out_size - 1 ? len : out_size - 1;
-    memcpy(out, start, copy);
-    out[copy] = '\0';
+    line += strspn(line, " \t");
+    size_t n = strlen(line);
+    while (n && strchr(" \t\r\n", line[n - 1])) line[--n] = '\0';
+    return line;
 }
 
-/**
- * Extract description: text between the first line and the first blank line.
- */
-static void extract_description(FILE *f, char *out, size_t out_size)
+/* Preserve valid UTF-8 when the prompt budget cuts through a codepoint. */
+static void copy_prefix(char *out, size_t size, const char *text)
 {
-    size_t off = 0;
+    size_t n = strlen(text);
+    if (n >= size) {
+        n = size - 1;
+        while (n && ((unsigned char)text[n] & 0xc0) == 0x80) n--;
+    }
+    memcpy(out, text, n);
+    out[n] = '\0';
+}
+
+/* Accept a Markdown heading + first paragraph, or the simple single-line
+   name/description front matter used by the bundled scripted skills. */
+static bool read_summary(FILE *f, char *title, char *desc)
+{
     char line[256];
-
-    while (fgets(line, sizeof(line), f) && off < out_size - 1) {
-        size_t len = strlen(line);
-
-        /* Stop at blank line or section header */
-        if (len == 0 || (len == 1 && line[0] == '\n') ||
-            (len >= 2 && line[0] == '#' && line[1] == '#')) {
-            break;
+    if (!fgets(line, sizeof(line), f)) return false;
+    char *header = trim(line);
+    title[0] = desc[0] = '\0';
+    if (strcmp(header, "---") == 0) {
+        while (fgets(line, sizeof(line), f)) {
+            char *field = trim(line);
+            if (strcmp(field, "---") == 0) break;
+            if (strncmp(field, "name:", 5) == 0)
+                copy_prefix(title, SKILL_TITLE_SIZE, trim(field + 5));
+            if (strncmp(field, "description:", 12) == 0)
+                copy_prefix(desc, SKILL_DESC_SIZE, trim(field + 12));
+            if (title[0] && desc[0]) break;
         }
-
-        /* Skip leading blank lines */
-        if (off == 0 && line[0] == '\n') continue;
-
-        /* Trim trailing newline for concatenation */
-        if (line[len - 1] == '\n') {
-            line[len - 1] = ' ';
-        }
-
-        size_t copy = len < out_size - off - 1 ? len : out_size - off - 1;
-        memcpy(out + off, line, copy);
-        off += copy;
+        return title[0] != '\0';
     }
 
-    /* Trim trailing space */
-    while (off > 0 && out[off - 1] == ' ') off--;
-    out[off] = '\0';
+    copy_prefix(title, SKILL_TITLE_SIZE, strncmp(header, "# ", 2) == 0 ? header + 2 : header);
+    while (fgets(line, sizeof(line), f)) {
+        char *text = trim(line);
+        if (!*text && !desc[0]) continue;
+        if (!*text || strncmp(text, "##", 2) == 0) break;
+
+        size_t off = strlen(desc);
+        if (off) desc[off++] = ' ';
+        size_t room = SKILL_DESC_SIZE - off;
+        copy_prefix(desc + off, room, text);
+        if (strlen(text) >= room - 1) break;
+    }
+    return title[0] != '\0';
 }
 
 size_t skill_loader_build_summary(char *buf, size_t size)
@@ -147,24 +150,14 @@ size_t skill_loader_build_summary(char *buf, size_t size)
         FILE *f = fopen(full_path, "r");
         if (!f) continue;
 
-        /* Read first line for title */
-        char first_line[128];
-        if (!fgets(first_line, sizeof(first_line), f)) {
-            fclose(f);
-            continue;
-        }
-
-        char title[64];
-        extract_title(first_line, strlen(first_line), title, sizeof(title));
-
-        /* Read description (until blank line) */
-        char desc[256];
-        extract_description(f, desc, sizeof(desc));
+        char title[SKILL_TITLE_SIZE], desc[SKILL_DESC_SIZE];
+        bool valid = read_summary(f, title, desc);
         fclose(f);
+        if (!valid) continue;
 
         /* Append to summary */
         int written = snprintf(buf + off, size - off,
-            "- **%s**: %s (read with: read_file %s)\n",
+            "- %s: %s (%s)\n",
             title, desc, full_path);
         if (written < 0 || (size_t)written >= size - off) break;
         off += (size_t)written;

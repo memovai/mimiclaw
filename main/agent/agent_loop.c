@@ -398,7 +398,9 @@ static void agent_loop_task(void *arg)
 
         /* 1. Build system prompt */
         /* Pass the message so slot memory is ranked against this turn. */
-        context_build_system_prompt_for(system_prompt, MIMI_CONTEXT_BUF_SIZE,
+        /* Leave space for routing instructions even with a full memory store. */
+        system_prompt[0] = '\0';
+        context_build_system_prompt_for(system_prompt, MIMI_CONTEXT_BUF_SIZE - 384,
                                         msg.content);
         append_turn_context_prompt(system_prompt, MIMI_CONTEXT_BUF_SIZE, &msg);
         ESP_LOGI(TAG, "LLM turn context: channel=%s chat_id=%s", msg.channel, msg.chat_id);

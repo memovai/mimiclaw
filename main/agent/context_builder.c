@@ -385,6 +385,18 @@ esp_err_t context_build_system_prompt_for(char *buf, size_t size, const char *qu
         }
     }
 
+    /* Skills */
+    {
+        char *skills_buf = scratch;
+        size_t skills_len = skill_loader_build_summary(skills_buf, CTX_SCRATCH_SIZE);
+        if (skills_len > 0) {
+            off = append_fmt(buf, size, off,
+                "\n## Available Skills\n\n"
+                "Available skills (use read_file to load full instructions):\n%s\n",
+                skills_buf);
+        }
+    }
+
     /* Legacy MEMORY.md, kept while the slot store is being evaluated against
        it. Reads the TAIL, because the head is the oldest content and a
        head-window silently hides everything written after the first window. */
@@ -402,18 +414,6 @@ esp_err_t context_build_system_prompt_for(char *buf, size_t size, const char *qu
         if (memory_read_recent(recent_buf, MIMI_NOTES_BUDGET + 1, 3) == ESP_OK
             && recent_buf[0]) {
             off = append_fmt(buf, size, off, "\n## Recent Notes\n\n%s\n", recent_buf);
-        }
-    }
-
-    /* Skills */
-    {
-        char *skills_buf = scratch;
-        size_t skills_len = skill_loader_build_summary(skills_buf, CTX_SCRATCH_SIZE);
-        if (skills_len > 0) {
-            off = append_fmt(buf, size, off,
-                "\n## Available Skills\n\n"
-                "Available skills (use read_file to load full instructions):\n%s\n",
-                skills_buf);
         }
     }
 
