@@ -701,9 +701,62 @@ TEST(test_search_range_matches_partial_dates)
 
 /* ---------------------------------------------------------------------- */
 
+struct decisions { int count; };
+
+static void check_decision(const char *leader, int score, int matches,
+                           size_t members, size_t required, size_t left, void *ctx)
+{
+    struct decisions *d = ctx;
+    if (d->count++ == 0) {
+        CHECK(!strcmp(leader, "sam.favorite_book"), "wrong leader %s", leader);
+        CHECK(members == 2 && required > left, "expected oversized pair");
+        CHECK(matches == 1, "wrong match count %d", matches);
+        CHECK(score >= 100, "query contribution missing");
+    } else {
+        CHECK(members == 1 && required <= left, "short slot should fit");
+    }
+}
+
+TEST(test_preview)
+{
+    fresh();
+    char preview[128], real[128];
+    size_t shown, total;
+    CHECK(profile_preview(preview, sizeof(preview), 20, NULL, &shown, &total,
+                          NULL, NULL) == ESP_OK && !shown && !total && !*preview, "empty");
+    profile_set("sam.favorite_book", "Dune");
+    profile_set("sam.favorite_movie", "Heat");
+    profile_set("basic.city", "Tokyo");
+    unsigned dirty = profile_dirty_count();
+    struct decisions d = {0};
+    CHECK(profile_preview(preview, sizeof(preview), 20, "Dune", &shown, &total,
+                          check_decision, &d) == ESP_OK, "preview");
+    CHECK(shown == 1 && total == 3 && d.count == 2, "group counts");
+    CHECK(!strcmp(preview, "- basic.city: Tokyo\n"), "got %s", preview);
+    CHECK(profile_dirty_count() == dirty, "dirty changed");
+    CHECK(profile_flush() == ESP_OK, "flush");
+    FILE *f = fopen(TMP, "r");
+    CHECK(f, "read slots");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            char *hits = strrchr(line, '\t');
+            CHECK(hits && !strcmp(hits, "\t0\n"), "preview added hits");
+        }
+        fclose(f);
+    }
+    profile_render(real, sizeof(real), 20, "Dune");
+    CHECK(!strcmp(real, preview), "preview differs from live render");
+    CHECK(profile_preview(preview, sizeof(preview), 100, "Dune", &shown, &total,
+                          NULL, NULL) == ESP_OK && shown == 3, "larger preview");
+    profile_render(real, sizeof(real), 100, "Dune");
+    CHECK(!strcmp(real, preview), "grouped render differs");
+}
+
 int main(void)
 {
     struct { const char *name; void (*fn)(void); } tests[] = {
+        { "read-only preview",            test_preview },
         { "set/get roundtrip",            test_set_get_roundtrip },
         { "update replaces, not appends", test_update_replaces_not_appends },
         { "key normalisation",            test_key_normalisation },

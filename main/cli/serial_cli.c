@@ -1322,6 +1322,41 @@ static int cmd_mem_stat(int argc, char **argv)
     return 0;
 }
 
+static void print_decision(const char *leader, int score, int matches,
+                           size_t members, size_t required, size_t left, void *ctx)
+{
+    (void)ctx;
+    printf("%-4s score=%d matches=%d slots=%zu need=%zu left=%zu lead=%s\n",
+           required <= left ? "KEEP" : "SKIP", score, matches, members, required, left, leader);
+}
+
+static int cmd_mem_explain(int argc, char **argv)
+{
+    long budget = MIMI_PROFILE_RENDER_BUDGET;
+    char *end = NULL;
+    if (argc == 3) budget = strtol(argv[2], &end, 10);
+    if (argc > 3 || (end && *end) || budget <= 0 || budget > MIMI_PROFILE_RENDER_BUDGET) {
+        printf("Usage: mem_explain [\"query\"] [bytes from 1 to %d]\n", MIMI_PROFILE_RENDER_BUDGET);
+        return 1;
+    }
+    char *buf = heap_caps_malloc(budget + 1, MALLOC_CAP_SPIRAM);
+    if (!buf) { puts("Out of memory."); return 1; }
+    printf("Profile preview L%d, query ranking %s, budget %ld bytes\n",
+           mem_level_get(), profile_store_query_ranking() ? "on" : "off", budget);
+    if (!mem_level_slots_enabled() || !context_recall_enabled())
+        puts("Profile recall is disabled. This preview is hypothetical.");
+    size_t shown, total;
+    esp_err_t err = profile_preview(buf, budget + 1, budget, argc > 1 ? argv[1] : NULL,
+                                    &shown, &total, print_decision, NULL);
+    if (err == ESP_OK) {
+        printf("Selected %zu/%zu slots, %zu/%ld bytes\n%s", shown, total, strlen(buf), budget, buf);
+    } else {
+        printf("Cannot preview profile: %s\n", esp_err_to_name(err));
+    }
+    free(buf);
+    return err == ESP_OK ? 0 : 1;
+}
+
 static int cmd_mem_dump(int argc, char **argv)
 {
     /* Renders through the ordinary budget path, so what is printed is exactly
@@ -1722,6 +1757,13 @@ esp_err_t serial_cli_init(void)
         .func = &cmd_mem_stat,
     };
     esp_console_cmd_register(&mem_stat_cmd);
+
+    esp_console_cmd_t mem_explain_cmd = {
+        .command = "mem_explain",
+        .help = "Preview profile selection without recording hits: [quoted query] [bytes]",
+        .func = &cmd_mem_explain,
+    };
+    esp_console_cmd_register(&mem_explain_cmd);
 
     esp_console_cmd_t mem_dump_cmd = {
         .command = "mem_dump",

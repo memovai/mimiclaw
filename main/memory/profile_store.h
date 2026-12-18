@@ -190,6 +190,19 @@ size_t profile_render_counted(char *buf, size_t size, size_t budget,
                               const char *query,
                               size_t *out_shown, size_t *out_total);
 
+/** One decision per candidate group, in selection order. The leader is the
+ * highest-scoring key. "required" is the selector's conservative byte estimate.
+ * Strings are valid only during the callback. */
+typedef void (*profile_decision_fn)(const char *leader, int score, int matches,
+                                    size_t members, size_t required, size_t left,
+                                    void *ctx);
+
+/** Preview the prompt slot selection on a private copy without recording hits.
+ * The callback and its context are optional. */
+esp_err_t profile_preview(char *buf, size_t size, size_t budget, const char *query,
+                          size_t *shown, size_t *total, profile_decision_fn report,
+                          void *ctx);
+
 /**
  * Search the whole store, ignoring the prompt budget.
  *
