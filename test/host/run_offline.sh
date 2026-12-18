@@ -5,7 +5,9 @@ json="${IDF_PATH:?Set IDF_PATH to ESP-IDF 5.5}/components/json/cJSON"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 mkdir -p "$out/freertos" "$out/skills/demo/scripts"
-touch "$out"/{esp_heap_caps,esp_timer,esp_console,freertos/FreeRTOS,freertos/task}.h
+tls="$IDF_PATH/components/mbedtls/mbedtls"
+echo '#define MBEDTLS_SHA256_C' >"$out/sha_config.h"
+touch "$out"/{nvs,esp_heap_caps,esp_timer,esp_console,freertos/FreeRTOS,freertos/task}.h
 lua=components/lua
 core=()
 for file in "$lua"/lua/*.c; do
@@ -15,6 +17,8 @@ for file in "$lua"/lua/*.c; do
     core+=("$file")
 done
 "${CC:-cc}" -std=gnu11 -O1 -g -fsanitize=address,undefined -Wno-deprecated-declarations \
+    '-DMBEDTLS_CONFIG_FILE="sha_config.h"' -I"$tls/include" \
+    "$tls/library/sha256.c" "$tls/library/platform_util.c" \
     -I"$out" -Itest/host/shim -Imain -I"$json" -I"$lua/include" -I"$lua/lua" \
     test/host/test_offline.c "${core[@]}" "$json/cJSON.c" "$lua/src/lua_mod_json.c" \
     "$lua/src/lua_mod_log.c" -lm -o "$out/test"
