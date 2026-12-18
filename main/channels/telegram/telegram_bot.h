@@ -1,6 +1,7 @@
 #pragma once
 
 #include "esp_err.h"
+#include <stdint.h>
 
 /**
  * Initialize the Telegram bot.
@@ -25,3 +26,8 @@ esp_err_t telegram_send_message(const char *chat_id, const char *text);
  */
 esp_err_t telegram_set_token(const char *token);
 
+
+/* Inbound Telegram only. 0 means unrestricted, -1 blocks on storage error. */
+int64_t telegram_owner_get(void);
+/* Pass a positive decimal user ID, or NULL to explicitly remove the filter. */
+esp_err_t telegram_owner_set(const char *user_id);

@@ -4,6 +4,8 @@
 #include "proxy/http_proxy.h"
 
 #include <string.h>
+#include <pthread.h>
+#include <inttypes.h>
 #include <strings.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -31,6 +33,75 @@ static int64_t s_last_offset_save_us = 0;
 
 static uint64_t s_seen_msg_keys[TG_DEDUP_CACHE_SIZE] = {0};
 static size_t s_seen_msg_idx = 0;
+
+/* Hold the policy stable through queue handoff. A serial reconfiguration
+ * waits for any in-flight enqueue, but never for the long poll itself. */
+#define TG_OWNER_KEY "owner_id"
+#define TG_MAX_EXACT_ID INT64_C(9007199254740991) /* cJSON stores numbers as double */
+static pthread_mutex_t owner_lock = PTHREAD_MUTEX_INITIALIZER;
+static int64_t owner_id = -1;
+
+static void owner_load(void)
+{
+    nvs_handle_t nvs;
+    int64_t id = -1;
+    esp_err_t err = nvs_open(MIMI_NVS_TG, NVS_READONLY, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_get_i64(nvs, TG_OWNER_KEY, &id);
+        nvs_close(nvs);
+    }
+    if (err == ESP_ERR_NVS_NOT_FOUND) owner_id = 0;
+    else if (err == ESP_OK && id > 0 && id <= TG_MAX_EXACT_ID) owner_id = id;
+    else {
+        owner_id = -1;
+        ESP_LOGE(TAG, "Telegram inbound blocked. Check storage and use tg_owner set.");
+    }
+}
+
+int64_t telegram_owner_get(void)
+{
+    if (pthread_mutex_lock(&owner_lock)) return -1;
+    int64_t id = owner_id;
+    pthread_mutex_unlock(&owner_lock);
+    return id;
+}
+
+esp_err_t telegram_owner_set(const char *user_id)
+{
+    int64_t id = 0;
+    if (user_id) {
+        if (!*user_id || strspn(user_id, "0123456789") != strlen(user_id))
+            return ESP_ERR_INVALID_ARG;
+        id = strtoll(user_id, NULL, 10);
+        if (id <= 0 || id > TG_MAX_EXACT_ID) return ESP_ERR_INVALID_ARG;
+    }
+    if (pthread_mutex_lock(&owner_lock)) return ESP_FAIL;
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(MIMI_NVS_TG, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        if (id) err = nvs_set_i64(nvs, TG_OWNER_KEY, id);
+        else {
+            err = nvs_erase_key(nvs, TG_OWNER_KEY);
+            if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+        }
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    owner_id = err == ESP_OK ? id : -1;
+    pthread_mutex_unlock(&owner_lock);
+    return err;
+}
+
+static bool owner_matches(const cJSON *message, const cJSON *chat)
+{
+    const cJSON *type = cJSON_GetObjectItemCaseSensitive(chat, "type");
+    const cJSON *cid = cJSON_GetObjectItemCaseSensitive(chat, "id");
+    const cJSON *from = cJSON_GetObjectItemCaseSensitive(message, "from");
+    const cJSON *uid = cJSON_GetObjectItemCaseSensitive(from, "id");
+    return cJSON_IsString(type) && !strcmp(type->valuestring, "private") &&
+           cJSON_IsNumber(cid) && cid->valuedouble == (double)owner_id &&
+           cJSON_IsNumber(uid) && uid->valuedouble == (double)owner_id;
+}
 
 /* HTTP response accumulator */
 typedef struct {
@@ -351,6 +422,11 @@ static void process_updates(const char *json_str)
         }
         if (uid < s_update_offset) continue;
 
+        if (pthread_mutex_lock(&owner_lock)) break;
+        if (owner_id < 0) {
+            pthread_mutex_unlock(&owner_lock);
+            break;  /* Storage error: leave pending updates unconfirmed. */
+        }
         /* Extract message */
         cJSON *message = cJSON_GetObjectItem(update, "message");
         if (!message) goto acknowledge;
@@ -359,7 +435,7 @@ static void process_updates(const char *json_str)
         if (!text || !cJSON_IsString(text)) goto acknowledge;
 
         cJSON *chat = cJSON_GetObjectItem(message, "chat");
-        if (!chat) goto acknowledge;
+        if (!chat || (owner_id && !owner_matches(message, chat))) goto acknowledge;
 
         /* In groups, only react when @mentioned or replied to */
         cJSON *chat_type = cJSON_GetObjectItem(chat, "type");
@@ -424,6 +500,7 @@ static void process_updates(const char *json_str)
         msg.content = strdup(text->valuestring);
         if (!msg.content || message_bus_push_inbound(&msg) != ESP_OK) {
             free(msg.content);
+            pthread_mutex_unlock(&owner_lock);
             /* A later offset would confirm this update too. Retry the entire
              * unprocessed suffix on the next poll, without marking it seen. */
             ESP_LOGW(TAG, "Cannot queue update %" PRId64 ", will retry", uid);
@@ -432,6 +509,7 @@ static void process_updates(const char *json_str)
         if (msg_id_val >= 0) seen_msg_insert(msg_key);
 
 acknowledge:
+        pthread_mutex_unlock(&owner_lock);
         /* Includes intentionally ignored updates, e.g. non-text messages. */
         s_update_offset = uid + 1;
         save_update_offset_if_needed(false);
@@ -445,6 +523,10 @@ static void telegram_poll_task(void *arg)
     ESP_LOGI(TAG, "Telegram polling task started");
 
     while (1) {
+        if (telegram_owner_get() < 0) {
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            continue;
+        }
         if (s_bot_token[0] == '\0') {
             ESP_LOGW(TAG, "No bot token configured, waiting...");
             vTaskDelay(pdMS_TO_TICKS(5000));
@@ -475,6 +557,7 @@ static void telegram_poll_task(void *arg)
 
 esp_err_t telegram_bot_init(void)
 {
+    owner_load();
     /* NVS overrides take highest priority (set via CLI) */
     nvs_handle_t nvs;
     if (nvs_open(MIMI_NVS_TG, NVS_READONLY, &nvs) == ESP_OK) {

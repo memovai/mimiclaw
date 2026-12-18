@@ -23,6 +23,7 @@
 #include "skills/skill_loader.h"
 
 #include <string.h>
+#include <inttypes.h>
 #include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,6 +147,27 @@ static int cmd_wifi_status(int argc, char **argv)
     printf("WiFi connected: %s\n", wifi_manager_is_connected() ? "yes" : "no");
     printf("IP: %s\n", wifi_manager_get_ip());
     return 0;
+}
+
+static int cmd_tg_owner(int argc, char **argv)
+{
+    bool set = argc == 3 && !strcmp(argv[1], "set");
+    bool clear = argc == 2 && !strcmp(argv[1], "clear");
+    if (set || clear) {
+        esp_err_t err = telegram_owner_set(set ? argv[2] : NULL);
+        if (err != ESP_OK) {
+            printf("Owner change failed (%s). Check tg_owner status.\n", esp_err_to_name(err));
+            return 1;
+        }
+    } else if (argc != 1 && !(argc == 2 && !strcmp(argv[1], "status"))) {
+        puts("Usage: tg_owner status | set <telegram_user_id> | clear");
+        return 1;
+    }
+    int64_t id = telegram_owner_get();
+    if (id < 0) puts("Telegram inbound blocked (storage error).");
+    else if (!id) puts("Telegram owner filter off.");
+    else printf("Telegram private messages only from %" PRId64 "\n", id);
+    return id < 0;
 }
 
 /* --- set_tg_token command --- */
@@ -1959,6 +1981,13 @@ esp_err_t serial_cli_init(void)
         .func = &cmd_wifi_scan,
     };
     esp_console_cmd_register(&wifi_scan_cmd);
+
+    const esp_console_cmd_t owner_cmd = {
+        .command = "tg_owner",
+        .help = "Telegram inbound filter: status | set <user_id> | clear",
+        .func = &cmd_tg_owner,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&owner_cmd));
 
     /* set_tg_token */
     tg_token_args.token = arg_str1(NULL, NULL, "<token>", "Telegram bot token");
