@@ -2,18 +2,39 @@
 #include "mimi_config.h"
 
 #include <stdio.h>
+#include <stdbool.h>
 #include <string.h>
 #include <stdlib.h>
 #include <dirent.h>
 #include <time.h>
+#include <errno.h>
+#include <pthread.h>
 #include "esp_log.h"
 #include "cJSON.h"
 
+#ifndef CONFIG_MIMI_SESSION_ROTATE_KIB
+#define CONFIG_MIMI_SESSION_ROTATE_KIB 0
+#endif
+
 static const char *TAG = "session";
 
-static void session_path(const char *chat_id, char *buf, size_t size)
+/* Serialize rotation with console clears and history reads. */
+static pthread_mutex_t session_lock = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct {
+    char active[72];
+    char previous[72];
+} session_files_t;
+
+static bool session_files(const char *id, session_files_t *files)
 {
-    snprintf(buf, size, "%s/tg_%s.jsonl", MIMI_SPIFFS_SESSION_DIR, chat_id);
+    if (!id || !*id) return false;
+    int n = snprintf(files->active, sizeof(files->active), "%s/tg_%s.jsonl",
+                     MIMI_SPIFFS_SESSION_DIR, id);
+    if (n < 0 || (size_t)n >= sizeof(files->active)) return false;
+    snprintf(files->previous, sizeof(files->previous), "%s/tg_%s.prev",
+             MIMI_SPIFFS_SESSION_DIR, id);
+    return true;
 }
 
 esp_err_t session_mgr_init(void)
@@ -24,8 +45,8 @@ esp_err_t session_mgr_init(void)
 
 esp_err_t session_append(const char *chat_id, const char *role, const char *content)
 {
-    char path[64];
-    session_path(chat_id, path, sizeof(path));
+    session_files_t files;
+    if (!session_files(chat_id, &files)) return ESP_ERR_INVALID_ARG;
 
     if (!role || !content || strlen(content) > MIMI_SESSION_RECORD_LIMIT ||
         strlen(role) > MIMI_SESSION_RECORD_LIMIT) {
@@ -48,10 +69,26 @@ esp_err_t session_append(const char *chat_id, const char *role, const char *cont
     }
 
     /* Separate the next record from a partial write left by a power loss. */
-    FILE *f = fopen(path, "a+");
+    if (pthread_mutex_lock(&session_lock) != 0) {
+        cJSON_free(line);
+        return ESP_FAIL;
+    }
+    FILE *f = fopen(files.active, "a+");
     esp_err_t result = ESP_FAIL;
     if (f && fseek(f, 0, SEEK_END) == 0) {
         long end = ftell(f);
+        /* SPIFFS rename requires a free destination. If interrupted between
+         * rename and create, reads still find the previous generation. */
+        const size_t limit = CONFIG_MIMI_SESSION_ROTATE_KIB * 1024U;
+        if (limit && end > 0 && (size_t)end + len + 1 > limit) {
+            int close_rc = fclose(f);
+            f = NULL;
+            if (close_rc || (remove(files.previous) != 0 && errno != ENOENT) ||
+                rename(files.active, files.previous) != 0) goto done;
+            f = fopen(files.active, "a+");
+            if (!f) goto done;
+            end = 0;
+        }
         int last = '\n';
         if (end > 0) {
             last = fseek(f, end - 1, SEEK_SET) == 0 ? fgetc(f) : EOF;
@@ -62,33 +99,33 @@ esp_err_t session_append(const char *chat_id, const char *role, const char *cont
             result = ESP_OK;
         }
     }
+done:
     cJSON_free(line);
     if (f && fclose(f) != 0) result = ESP_FAIL;
-    if (result != ESP_OK) ESP_LOGE(TAG, "Cannot append to %s", path);
+    pthread_mutex_unlock(&session_lock);
+    if (result != ESP_OK) ESP_LOGE(TAG, "Cannot append to %s", files.active);
     return result;
 }
 
 /* Read backwards so a long-running session only parses its newest records.
  * Consume an oversized record all the way to its delimiter before resuming. */
-static cJSON *read_tail(FILE *f, int remaining)
+static cJSON *read_tail(FILE *f, int remaining, cJSON *arr)
 {
-    if (fseek(f, 0, SEEK_END) != 0) return cJSON_CreateArray();
+    if (fseek(f, 0, SEEK_END) != 0) return arr;
     long pos = ftell(f);
-    if (pos <= 0) return cJSON_CreateArray();
+    if (pos <= 0) return arr;
 
     size_t cap = (size_t)pos < MIMI_SESSION_RECORD_LIMIT ? (size_t)pos : MIMI_SESSION_RECORD_LIMIT;
     char *line = malloc(cap + 1);
-    if (!line) return NULL;
+    if (!line) { cJSON_Delete(arr); return NULL; }
     line[cap] = '\0';
     size_t len = 0;
     char block[1024];
-    cJSON *arr = cJSON_CreateArray();
     while (arr && remaining && pos > 0) {
         size_t n = (size_t)pos < sizeof(block) ? (size_t)pos : sizeof(block);
         pos -= (long)n;
         if (fseek(f, pos, SEEK_SET) != 0 || fread(block, 1, n, f) != n) {
-            cJSON_Delete(arr);
-            arr = cJSON_CreateArray();
+            /* Keep any newer records already recovered. */
             break;
         }
         while (n && remaining) {
@@ -133,17 +170,22 @@ cJSON *session_get_history(const char *chat_id, int max_msgs)
         max_msgs = MIMI_SESSION_MAX_MSGS;
     }
 
-    char path[64];
-    session_path(chat_id, path, sizeof(path));
-
-    FILE *f = fopen(path, "r");
-    if (!f) {
-        /* No history yet */
-        return cJSON_CreateArray();
+    cJSON *arr = cJSON_CreateArray();
+    session_files_t files;
+    if (!arr || !session_files(chat_id, &files) || pthread_mutex_lock(&session_lock)) return arr;
+    const char *paths[] = { files.active, files.previous };
+    for (int i = 0; i < 2 && arr; ++i) {
+        int remaining = max_msgs - cJSON_GetArraySize(arr);
+        if (!remaining) break;
+        FILE *f = fopen(paths[i], "r");
+        if (!f) {
+            if (errno == ENOENT) continue;
+            break;
+        }
+        arr = read_tail(f, remaining, arr);
+        fclose(f);
     }
-
-    cJSON *arr = read_tail(f, max_msgs);
-    fclose(f);
+    pthread_mutex_unlock(&session_lock);
     return arr;
 }
 
@@ -171,14 +213,17 @@ esp_err_t session_get_history_json(const char *chat_id, char *buf, size_t size, 
 
 esp_err_t session_clear(const char *chat_id)
 {
-    char path[64];
-    session_path(chat_id, path, sizeof(path));
-
-    if (remove(path) == 0) {
-        ESP_LOGI(TAG, "Session %s cleared", chat_id);
-        return ESP_OK;
+    session_files_t files;
+    if (!session_files(chat_id, &files)) return ESP_ERR_INVALID_ARG;
+    if (pthread_mutex_lock(&session_lock)) return ESP_FAIL;
+    esp_err_t result = ESP_ERR_NOT_FOUND;
+    const char *paths[] = { files.previous, files.active };
+    for (int i = 0; i < 2; ++i) {
+        if (remove(paths[i]) == 0) result = ESP_OK;
+        else if (errno != ENOENT) { result = ESP_FAIL; break; }
     }
-    return ESP_ERR_NOT_FOUND;
+    pthread_mutex_unlock(&session_lock);
+    return result;
 }
 
 void session_list(void)
@@ -196,7 +241,7 @@ void session_list(void)
     struct dirent *entry;
     int count = 0;
     while ((entry = readdir(dir)) != NULL) {
-        if (strstr(entry->d_name, "tg_") && strstr(entry->d_name, ".jsonl")) {
+        if (strstr(entry->d_name, "tg_") && (strstr(entry->d_name, ".jsonl") || strstr(entry->d_name, ".prev"))) {
             ESP_LOGI(TAG, "  Session: %s", entry->d_name);
             count++;
         }
