@@ -22,6 +22,36 @@ static void *pending;
 #define pdMS_TO_TICKS(ms) (ms)
 static void vTaskDelay(unsigned ms);
 #include "../../components/lua/src/mimi_lua.c"
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+typedef int nvs_handle_t;
+static unsigned char blob[128];
+static size_t stored;
+static bool io_fail;
+#define nvs_open(ns, mode, handle) (*(handle)=1, ESP_OK)
+#define nvs_close(h) ((void)0)
+#define nvs_commit(h) ESP_OK
+static int nvs_set_blob(int h, const char *key, const void *src, size_t len)
+{
+    if (io_fail) return ESP_FAIL;
+    assert(len <= sizeof(blob));
+    memcpy(blob, src, len);
+    stored = len;
+    return ESP_OK;
+}
+static int nvs_get_blob(int h, const char *key, void *dest, size_t *len)
+{
+    if (!stored) return ESP_ERR_NVS_NOT_FOUND;
+    assert(*len >= stored);
+    memcpy(dest, blob, stored);
+    *len = stored;
+    return ESP_OK;
+}
+static int nvs_erase_key(int h, const char *key)
+{
+    if (io_fail) return ESP_FAIL;
+    stored = 0;
+    return ESP_OK;
+}
 #include "cli/offline_skill.c"
 
 static int delays;
@@ -65,5 +95,42 @@ int main(void)
     enabled = false;
     worker(pending);
     assert(state == IDLE && completed == 0);
-    puts("Offline scheduling and Lua sandbox: PASS");
+    assert(!stored);
+    enabled = true;
+    char *save[] = {"offline", "save", "demo", "10"};
+    char *stop[] = {"offline", "stop"};
+    script("return 1");
+    io_fail = true;
+    assert(offline_cmd(4, save) == 1 && !stored && state == IDLE);
+    io_fail = false;
+    assert(offline_cmd(4, save) == 0 && stored && state == ACTIVE);
+    free(pending); /* reboot */
+    state = IDLE;
+    enabled = false;
+    restore_job();
+    assert(state == IDLE && stored);
+    enabled = true;
+    script("return 2");
+    restore_job();
+    assert(state == IDLE && stored);
+    assert(offline_cmd(4, start) == 1);
+    script("return 1");
+    restore_job();
+    assert(state == ACTIVE && ((job_t *)pending)->restoring);
+    io_fail = true;
+    assert(offline_cmd(2, stop) == 1 && stored);
+    worker(pending);
+    assert(state == IDLE && !completed);
+    io_fail = false;
+    delays = 0;
+    restore_job();
+    assert(state == ACTIVE);
+    worker(pending);
+    assert(completed == 1 && delays == 11 && !stored && state == IDLE);
+    restore_job();
+    assert(state == IDLE);
+    stored = 1;
+    restore_job();
+    assert(state == IDLE && offline_cmd(2, stop) == 0 && !stored);
+    puts("Offline scheduling, pinned restart and Lua sandbox: PASS");
 }
