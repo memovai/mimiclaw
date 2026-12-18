@@ -180,7 +180,7 @@ mimi> clear_proxy                  # プロキシを削除
 mimi> set_search_key BSA...        # Brave Search APIキーを設定
 mimi> set_tavily_key tvly-...      # Tavily APIキーを設定（優先）
 mimi> config_show                  # 全設定を表示（マスク付き）
-mimi> config_reset                 # NVSをクリア、ビルド時デフォルトに戻す
+mimi> config_reset                 # 接続設定をリセットし、Telegram 所有者とオフラインジョブを保持
 ```
 
 **デバッグ・メンテナンス：**
@@ -241,7 +241,9 @@ idf.py -p /dev/cu.usbserial-110 monitor
 ## 実機で試す
 
 - 信頼できる LAN で `http://BOARD_IP:18789/live` を開くと、[稼働状況](docs/LIVE_ACTIVITY.md)を確認できます。読み取り専用で、認証なしで使用統計を閲覧できます。
-- シリアルコンソールから [Lua スキルを 1 件定期実行](docs/OFFLINE_SKILLS.md)できます。実行時のネット接続やモデル呼び出しは不要です。再起動で停止します。
+- シリアルコンソールから [Lua スキルを 1 件定期実行](docs/OFFLINE_SKILLS.md)できます。実行時のネット接続やモデル呼び出しは不要です。`offline start` は一時実行、`offline save` は再起動時に検証して再開します。
+- `skill_version` で [Lua スクリプトの保存と復元](docs/SKILL_VERSION.md)ができます。復元前に `offline stop` で自動再開を解除してください。
+- `tg_owner set <ユーザーID>` で [Telegram の受信を本人の個人チャットに限定](docs/TELEGRAM_OWNER.md)できます。初期設定は無効です。設定後は `config_reset` でも保持されます。
 - `mem_explain "favorite book" 128` で、128 バイト以内で選ばれるプロフィール情報を確認できます。シリアル端末に個人情報が表示されます。
 - [セッションのローテーション](docs/ARCHITECTURE.md#storage-layout-spiffs)は初期設定で無効です。有効にすると各チャットの直近 2 世代を保持します。
 

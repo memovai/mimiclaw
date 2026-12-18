@@ -17,6 +17,9 @@ replace it.
 - Each skill has one checkpoint of `/spiffs/skills/<skill>/scripts/main.lua`.
   Names accept 1–35 ASCII letters, digits, underscores and hyphens. The source
   must be 1–16384 bytes. Other files, including SKILL.md and lib.lua, stay unchanged.
+- Before restoring, use `offline stop` and verify `saved=none` in `offline status`.
+  Restoring previously approved bytes can make a saved job eligible to run
+  on the next boot. See [offline restart](OFFLINE_SKILLS.md).
 - These commands copy bytes. They do not validate Lua, run it, enable tools,
   change schedules or update an already running snapshot. Review restored
   code before using the skill.

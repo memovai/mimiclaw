@@ -53,6 +53,9 @@ static int nvs_erase_key(int h, const char *key)
     return ESP_OK;
 }
 #include "cli/offline_skill.c"
+#undef MIMI_SPIFFS_BASE
+#define MIMI_SPIFFS_BASE "."
+#include "cli/skill_version.c"
 
 static int delays;
 static void vTaskDelay(unsigned ms)
@@ -100,6 +103,7 @@ int main(void)
     char *save[] = {"offline", "save", "demo", "10"};
     char *stop[] = {"offline", "stop"};
     script("return 1");
+    assert(cmd_skill_version(3, (char *[]){"skill_version","save","demo"}) == 0);
     io_fail = true;
     assert(offline_cmd(4, save) == 1 && !stored && state == IDLE);
     io_fail = false;
@@ -114,7 +118,10 @@ int main(void)
     restore_job();
     assert(state == IDLE && stored);
     assert(offline_cmd(4, start) == 1);
-    script("return 1");
+    /* Rollback itself never runs code. Restoring the pinned bytes makes
+     * the existing approval valid again on the next simulated boot. */
+    assert(cmd_skill_version(3, (char *[]){"skill_version","restore","demo"}) == 0);
+    assert(state == IDLE && stored);
     restore_job();
     assert(state == ACTIVE && ((job_t *)pending)->restoring);
     io_fail = true;

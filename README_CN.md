@@ -208,7 +208,7 @@ mimi> clear_proxy                  # 清除代理
 mimi> set_search_key BSA...        # 设置 Brave Search API Key
 mimi> set_tavily_key tvly-...      # 设置 Tavily API Key（优先）
 mimi> config_show                  # 查看所有配置（脱敏显示）
-mimi> config_reset                 # 清除 NVS，恢复编译时默认值
+mimi> config_reset                 # 重置连接配置，保留 Telegram 主人绑定和离线任务
 ```
 
 **调试与运维：**
@@ -269,7 +269,9 @@ idf.py -p /dev/cu.usbserial-110 monitor
 ## 在设备上体验
 
 - 在可信局域网中打开 `http://设备IP:18789/live`，查看[实时面板](docs/LIVE_ACTIVITY.md)。面板只读，无需登录，局域网内可见使用统计。
-- 通过串口[定时运行一个本地 Lua 技能](docs/OFFLINE_SKILLS.md)。运行时无需联网或调用模型，重启后任务清除。
+- 通过串口[定时运行一个本地 Lua 技能](docs/OFFLINE_SKILLS.md)。运行时无需联网或调用模型。`offline start` 仅本次启动有效，`offline save` 可在重启校验通过后恢复。
+- 用 `skill_version` [保存或恢复 Lua 脚本检查点](docs/SKILL_VERSION.md)。回滚前执行 `offline stop` 并确认 `saved=none`。
+- 用 `tg_owner set <用户ID>` [仅接收本人 Telegram 私聊](docs/TELEGRAM_OWNER.md)。默认关闭，绑定后 `config_reset` 仍保留此限制。
 - 用串口命令 `mem_explain "favorite book" 128` 预览 128 字节预算下的画像记忆取舍。终端会显示私人信息。
 - [会话轮转](docs/ARCHITECTURE.md#storage-layout-spiffs)默认关闭，启用后每个会话保留最近两代文件。
 

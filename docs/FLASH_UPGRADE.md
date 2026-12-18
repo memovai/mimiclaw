@@ -11,7 +11,9 @@ python scripts/backup_spiffs.py PORT "$HOME/mimi-backup-01"
 (cd "$HOME/mimi-backup-01" && shasum -a 256 -c SHA256SUMS)
 ```
 
-Keep the directory private. This raw backup includes personal data. It excludes NVS credentials and firmware. Save the matching firmware version and sdkconfig separately. A checksum detects changes to the file, but does not establish filesystem health.
+Keep the directory private. This raw backup includes personal data. It excludes firmware and all NVS settings, including credentials, the Telegram owner and offline restart approvals. Save the matching firmware version and sdkconfig separately. A checksum detects changes to the file, but does not establish filesystem health.
+
+Before replacing or restoring scripts, run `offline stop` and verify `saved=none` with `offline status`. An existing NVS approval can match a restored script. After upgrading, check `tg_owner status` before enabling Telegram. A full NVS erase removes owner restrictions. If NVS fails to initialize, startup stops without erasing it. Preserve the partition and check that the firmware and partition layout match before attempting recovery.
 
 ## Update a compatible board
 

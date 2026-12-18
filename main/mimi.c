@@ -32,17 +32,6 @@
 
 static const char *TAG = "mimi";
 
-static esp_err_t init_nvs(void)
-{
-    esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "NVS partition truncated, erasing...");
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
-    }
-    return ret;
-}
-
 static esp_err_t init_spiffs(void)
 {
     esp_vfs_spiffs_conf_t conf = {
@@ -127,7 +116,14 @@ void app_main(void)
              (int)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
     /* Phase 1: Core infrastructure */
-    ESP_ERROR_CHECK(init_nvs());
+    /* Erasing an incompatible NVS partition would silently drop the owner
+     * restriction while a compiled-in Telegram token might still be valid. */
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err != ESP_OK) {
+        ESP_LOGE(TAG, "Startup stopped. NVS unavailable (%s). Preserve settings before recovery.",
+                 esp_err_to_name(nvs_err));
+        return;
+    }
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     if (init_spiffs() != ESP_OK) {
         ESP_LOGE(TAG, "Startup stopped. Back up SPIFFS before recovery. "

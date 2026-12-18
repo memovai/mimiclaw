@@ -36,6 +36,8 @@ static size_t s_seen_msg_idx = 0;
 
 /* Hold the policy stable through queue handoff. A serial reconfiguration
  * waits for any in-flight enqueue, but never for the long poll itself. */
+/* Keep access policy independent of config_reset and token rotation. */
+#define TG_OWNER_NS "mimi_tg_owner"
 #define TG_OWNER_KEY "owner_id"
 #define TG_MAX_EXACT_ID INT64_C(9007199254740991) /* cJSON stores numbers as double */
 static pthread_mutex_t owner_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -45,7 +47,7 @@ static void owner_load(void)
 {
     nvs_handle_t nvs;
     int64_t id = -1;
-    esp_err_t err = nvs_open(MIMI_NVS_TG, NVS_READONLY, &nvs);
+    esp_err_t err = nvs_open(TG_OWNER_NS, NVS_READONLY, &nvs);
     if (err == ESP_OK) {
         err = nvs_get_i64(nvs, TG_OWNER_KEY, &id);
         nvs_close(nvs);
@@ -77,7 +79,7 @@ esp_err_t telegram_owner_set(const char *user_id)
     }
     if (pthread_mutex_lock(&owner_lock)) return ESP_FAIL;
     nvs_handle_t nvs;
-    esp_err_t err = nvs_open(MIMI_NVS_TG, NVS_READWRITE, &nvs);
+    esp_err_t err = nvs_open(TG_OWNER_NS, NVS_READWRITE, &nvs);
     if (err == ESP_OK) {
         if (id) err = nvs_set_i64(nvs, TG_OWNER_KEY, id);
         else {
