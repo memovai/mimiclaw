@@ -12,7 +12,7 @@ for header in freertos/{FreeRTOS,queue,task} esp_{timer,http_client,crt_bundle,r
 done
 ldflags=(-Wl,--gc-sections)
 if [[ $(uname) == Darwin ]]; then ldflags=(-Wl,-dead_strip); fi
-"${CC:-cc}" -std=gnu11 -O1 -g -fsanitize=address,undefined -ffunction-sections \
+"${CC:-cc}" -std=gnu11 -pthread -O1 -g -fsanitize=address,undefined -ffunction-sections \
     "${ldflags[@]}" -I"$out" -Itest/host/shim -Imain -I"$json" \
     test/host/test_delivery.c "$json/cJSON.c" -lm -o "$out/test_delivery"
 (cd "$out" && ./test_delivery)
