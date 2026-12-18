@@ -1,25 +1,36 @@
 name: Build
 
-on:
-  push:
-    branches:
-      - '**'
-  pull_request:
+on: [push, pull_request]
 
 jobs:
   idf-build:
     runs-on: ubuntu-latest
     container:
       image: espressif/idf:v5.5.2
-
+    strategy:
+      fail-fast: false
+      matrix:
+        firmware: [default, benchmark]
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
+      - name: Host regression tests
+        if: matrix.firmware == 'default'
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          export UBSAN_OPTIONS=halt_on_error=1
+          bash test/host/run_tests.sh
+          bash test/host/run_session.sh
+          bash test/host/run_skills.sh
+          bash test/host/run_delivery.sh
+          python test/host/test_backup.py
       - name: Build firmware (ESP32-S3)
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
-          idf.py set-target esp32s3
-          idf.py fullclean
-          idf.py build
+          defaults=sdkconfig.defaults
+          if [[ "${{ matrix.firmware }}" == benchmark ]]; then
+            defaults+=";sdkconfig.benchmark"
+          fi
+          idf.py -D IDF_TARGET=esp32s3 -D "SDKCONFIG_DEFAULTS=$defaults" build
+          idf.py size
