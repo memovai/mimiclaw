@@ -16,6 +16,7 @@ idf_component_register(
         "memory/session_mgr.c"
         "gateway/ws_server.c"
         "cli/serial_cli.c"
+        "cli/skill_version.c"
         "cli/offline_skill.c"
         "proxy/http_proxy.c"
         "cron/cron_service.c"
