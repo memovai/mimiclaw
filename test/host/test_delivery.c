@@ -41,14 +41,18 @@ typedef void *esp_http_client_handle_t;
 #define esp_http_client_cleanup(...) ((void)0)
 
 typedef int nvs_handle_t;
-#define nvs_open(...) ESP_OK
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+static esp_err_t open_err, read_err, commit_err;
+static int64_t owner_disk;
+#define nvs_open(...) open_err
 #define nvs_close(...) ((void)0)
 #define nvs_set_str(...) ESP_OK
 #define nvs_get_str(...) ESP_FAIL
-#define nvs_get_i64(...) ESP_FAIL
-#define nvs_commit(...) ESP_OK
+#define nvs_get_i64(handle,key,out) (read_err ? read_err : owner_disk ? (*(out) = owner_disk, ESP_OK) : ESP_ERR_NVS_NOT_FOUND)
+#define nvs_erase_key(handle,key) (owner_disk = 0, ESP_OK)
+#define nvs_commit(...) commit_err
 static int64_t persisted, mock_time;
-#define nvs_set_i64(handle, key, value) (persisted = (value), ESP_OK)
+#define nvs_set_i64(handle, key, value) (*(!strcmp(key, "owner_id") ? &owner_disk : &persisted) = (value), ESP_OK)
 #define esp_timer_get_time() (mock_time += 6000000)
 
 static int capacity, accepted;
@@ -74,6 +78,8 @@ int main(void)
     assert(!strcmp(desc, "bad mar"));  /* valid beyond parsed response lifetime */
     assert(tg_response_is_ok("{\"ok\":true}", desc, sizeof(desc)) && !desc[0]);
 
+    owner_load();
+    assert(telegram_owner_get() == 0);
     const char *batch = "{\"ok\":true,\"result\":["
         "{\"update_id\":10},"
         "{\"update_id\":11,\"message\":{\"chat\":{\"id\":7},\"message_id\":1,\"text\":\"a\"}},"
@@ -105,5 +111,43 @@ int main(void)
     assert(!strcmp(delivered, "abcdef"));
     assert(s_job_count == 2 && !s_jobs[0].enabled && s_jobs[1].enabled);
     assert(s_jobs[1].last_run > 0 && s_jobs[1].next_run == s_jobs[1].last_run + 600);
-    puts("Telegram offset/dedup retry and cron queue recovery: PASS");
+    assert(telegram_owner_set("5000000000") == ESP_OK);
+    owner_id = -1;
+    owner_load();
+    assert(telegram_owner_get() == 5000000000LL);
+    const char *invalid[] = {"", "-1", "+1", " 1", "0", "5.0", "123x",
+                             "9007199254740992", "9999999999999999999999"};
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(*invalid); ++i)
+        assert(telegram_owner_set(invalid[i]) == ESP_ERR_INVALID_ARG);
+    assert(telegram_owner_get() == 5000000000LL);
+    const char *restricted = "{\"ok\":true,\"result\":["
+        "{\"update_id\":15,\"message\":{\"chat\":{\"type\":\"group\",\"id\":5000000000},\"from\":{\"id\":5000000000},\"text\":\"g\"}},"
+        "{\"update_id\":16,\"message\":{\"chat\":{\"type\":\"private\",\"id\":5000000000},\"from\":{\"id\":123},\"text\":\"x\"}},"
+        "{\"update_id\":17,\"message\":{\"chat\":{\"type\":\"private\",\"id\":123},\"from\":{\"id\":5000000000},\"text\":\"x\"}},"
+        "{\"update_id\":18,\"message\":{\"chat\":{\"type\":\"private\",\"id\":5000000000},\"text\":\"x\"}},"
+        "{\"update_id\":19,\"message\":{\"chat\":{\"type\":\"private\",\"id\":5000000000},\"from\":{\"id\":5000000000},\"message_id\":77,\"text\":\"o\"}}]}";
+    capacity = 0;
+    process_updates(restricted);
+    assert(persisted == 19 && s_update_offset == 19 && accepted == 6);
+    capacity = 4;
+    open_err = ESP_FAIL;
+    owner_load();
+    assert(telegram_owner_get() == -1);
+    open_err = ESP_OK;
+    read_err = ESP_FAIL;
+    owner_load();
+    assert(telegram_owner_get() == -1);
+    read_err = ESP_OK;
+    commit_err = ESP_FAIL;
+    assert(telegram_owner_set(NULL) == ESP_FAIL);
+    process_updates(restricted);
+    assert(telegram_owner_get() == -1 && s_update_offset == 19 && accepted == 6);
+    commit_err = ESP_OK;
+    assert(telegram_owner_set("5000000000") == ESP_OK);
+    process_updates(restricted);
+    assert(persisted == 20 && !strcmp(delivered, "abcdefo"));
+    assert(telegram_owner_set(NULL) == ESP_OK);
+    owner_load();
+    assert(telegram_owner_get() == 0);
+    puts("Telegram owner policy, offset/dedup retry and cron queue recovery: PASS");
 }
