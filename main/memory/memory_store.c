@@ -1,4 +1,5 @@
 #include "memory_store.h"
+#include "utf8_boundary.h"
 #include "mimi_config.h"
 
 #include <stdio.h>
@@ -71,7 +72,11 @@ esp_err_t memory_read_long_term_tail(char *buf, size_t size)
     }
 
     size_t n = fread(buf + off, 1, room, f);
-    buf[off + n] = '\0';
+    /* The tail window may start in the middle of a UTF-8 code point. */
+    size_t skip = 0;
+    while (skip < n && ((unsigned char)buf[off + skip] & 0xc0) == 0x80) skip++;
+    if (skip) memmove(buf + off, buf + off + skip, n - skip);
+    buf[off + utf8_complete_prefix(buf + off, n - skip)] = '\0';
     fclose(f);
     return ESP_OK;
 }
@@ -115,6 +120,8 @@ esp_err_t memory_append_today(const char *note)
 
 esp_err_t memory_read_recent(char *buf, size_t size, int days)
 {
+    if (!buf || !size) return ESP_ERR_INVALID_ARG;
+    static const char separator[] = "\n---\n";
     size_t offset = 0;
     buf[0] = '\0';
 
@@ -128,14 +135,22 @@ esp_err_t memory_read_recent(char *buf, size_t size, int days)
         FILE *f = fopen(path, "r");
         if (!f) continue;
 
-        if (offset > 0 && offset < size - 4) {
-            offset += snprintf(buf + offset, size - offset, "\n---\n");
+        size_t gap = offset ? sizeof(separator) - 1 : 0;
+        size_t left = size - 1 - offset;
+        if (left <= gap) {
+            fclose(f);
+            break;
         }
-
-        size_t n = fread(buf + offset, 1, size - offset - 1, f);
-        offset += n;
-        buf[offset] = '\0';
+        char *start = buf + offset + gap;
+        size_t n = fread(start, 1, left - gap, f);
         fclose(f);
+        size_t whole = utf8_complete_prefix(start, n);
+        if (whole) {
+            if (gap) memcpy(buf + offset, separator, gap);
+            offset += gap + whole;
+        }
+        buf[offset] = '\0';
+        if (whole != n) break;
     }
 
     return ESP_OK;
