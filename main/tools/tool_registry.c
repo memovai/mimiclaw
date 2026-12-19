@@ -165,6 +165,9 @@ esp_err_t tool_registry_init(void)
     lua_enabled_load();
     plan_settings_load();
 
+    /* Apply timezone before anything else */
+    timezone_init();
+
     /* Register web_search */
     tool_web_search_init();
 
