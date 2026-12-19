@@ -37,6 +37,9 @@ esp_err_t mimi_lua_check(const char *path, char *output, size_t output_size);
 esp_err_t mimi_lua_run(const char *path, const char *args_json,
                        uint32_t timeout_ms, char *output, size_t output_size);
 
+/** Run a text snapshot with policy-checked GPIO and no tool or filesystem access. */
+esp_err_t mimi_lua_run_local(const char *source, size_t len);
+
 /* cJSON <-> Lua converters (used by the json module and the runtime). */
 void mimi_lua_push_cjson(lua_State *L, const cJSON *item);
 cJSON *mimi_lua_to_cjson(lua_State *L, int idx, int depth);
