@@ -559,6 +559,9 @@ static void agent_loop_task(void *arg)
             iteration++;
         }
 
+        if (iteration >= MIMI_AGENT_MAX_TOOL_ITER) {
+            ESP_LOGE(TAG, "Reached maximum tool iterations, stop processing");
+        }
         cJSON_Delete(messages);
 
         /* Turn done with the LLM: release the keep-alive connection that was
