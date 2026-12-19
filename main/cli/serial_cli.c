@@ -925,7 +925,7 @@ static int cmd_config_reset(int argc, char **argv)
             nvs_close(nvs);
         }
     }
-    printf("All NVS config cleared. Build-time defaults will be used on restart.\n");
+    printf("Connection reset requested. Telegram owner and saved offline job unchanged.\n");
     return 0;
 }
 
@@ -2196,7 +2196,7 @@ esp_err_t serial_cli_init(void)
     /* config_reset */
     esp_console_cmd_t config_reset_cmd = {
         .command = "config_reset",
-        .help = "Clear all NVS overrides, revert to build-time defaults",
+        .help = "Reset connection settings, preserving Telegram owner and offline job",
         .func = &cmd_config_reset,
     };
     esp_console_cmd_register(&config_reset_cmd);

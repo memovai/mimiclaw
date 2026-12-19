@@ -193,7 +193,7 @@ mimi> clear_proxy                  # remove proxy
 mimi> set_search_key BSA...        # set Brave Search API key
 mimi> set_tavily_key tvly-...      # set Tavily API key (preferred)
 mimi> config_show                  # show all config (masked)
-mimi> config_reset                 # clear NVS, revert to build-time defaults
+mimi> config_reset                 # reset connections, keep Telegram owner and offline job
 ```
 
 **Debug & maintenance:**
@@ -254,7 +254,9 @@ idf.py -p /dev/cu.usbserial-110 monitor
 ## On the board
 
 - Visit `http://BOARD_IP:18789/live` for [live activity](docs/LIVE_ACTIVITY.md). The read-only page exposes usage counts without authentication. Use a trusted network.
-- Use the serial console to [run one local Lua skill on an interval](docs/OFFLINE_SKILLS.md). The job runs without a model or network connection and stops on reboot.
+- Use the serial console to [run one local Lua skill on an interval](docs/OFFLINE_SKILLS.md). Use `offline start` for a temporary job or `offline save` for verified restart without a model or network.
+- [Save or restore a Lua checkpoint](docs/SKILL_VERSION.md) with `skill_version`. Stop and disarm scheduled scripts before rolling back.
+- [Limit inbound Telegram messages](docs/TELEGRAM_OWNER.md) to your own private chat with `tg_owner set <user_id>`. This optional setting survives `config_reset`.
 - [Session rotation](docs/ARCHITECTURE.md#storage-layout-spiffs) is opt-in. It keeps the latest two file generations per chat.
 
 ## Memory
