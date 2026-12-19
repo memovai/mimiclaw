@@ -255,6 +255,10 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 The default L3 memory configuration ranks profile records against the current query and packs them into a byte budget. The board also keeps recent events, editable Markdown notes and per-chat history. The serial commands `mem_level`, `mem_stat` and `mem_dump` inspect the active configuration and its state.
 
+On the serial console, run `mem_explain "favorite book"` to preview which profile facts fit. Compare with `mem_explain "favorite book" 128` to try a smaller byte budget. Both commands leave the stored facts, recall counters and configured budget unchanged. The preview prints private profile contents to the serial terminal.
+
+Each row covers a group of related facts. The highest-scoring key (`lead`) determines its rank. The score combines recency, key category, previous uses and, when query ranking is on, 100 points per matching query token (up to four). The current matcher uses alphanumeric tokens of at least two characters and can miss non-Latin text. `KEEP` means the group fits. `SKIP` means its conservative byte estimate (`need`) exceeds the remaining space (`left`), leaving room for smaller groups. The final lines show the selected text and actual bytes. This preview covers profile slots only. Events, Markdown notes and the overall prompt limit are separate.
+
 | File | What it is |
 |------|------------|
 | `SOUL.md` | The bot's personality — edit this to change how it behaves |
