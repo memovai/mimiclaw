@@ -1,4 +1,5 @@
 #include "telegram_bot.h"
+#include "tools/tool_rgb_led.h"
 #include "mimi_config.h"
 #include "bus/message_bus.h"
 #include "proxy/http_proxy.h"
@@ -404,6 +405,8 @@ static void process_updates(const char *json_str)
             goto acknowledge;
         }
 
+        if (!cJSON_IsString(chat_type) || strcmp(chat_type->valuestring, "private") ||
+            !strcmp(HOME_OWNER, "0") || strcmp(chat_id_str, HOME_OWNER)) goto acknowledge;
         uint64_t msg_key = 0;
         if (msg_id_val >= 0) {
             msg_key = make_msg_key(chat_id_str, msg_id_val);

@@ -6,6 +6,7 @@
 #include "tools/tool_files.h"
 #include "tools/tool_cron.h"
 #include "tools/tool_gpio.h"
+#include "tools/tool_rgb_led.h"
 #include "tools/data/dataproc_tools.h"
 #include "tools/tool_memory.h"
 #include "memory/mem_level.h"
@@ -493,6 +494,21 @@ esp_err_t tool_registry_init(void)
     };
     register_tool(&lr);
 
+    tool_rgb_led_init();
+    mimi_tool_t rgb = {
+        .name = "rgb_set_color",
+        .description = "Control onboard RGB lamp. color: orange, merah, hijau, biru, kuning, ungu, putih, pink, cyan, tosca, mati, auto.",
+        .input_schema_json = "{\"type\":\"object\",\"properties\":{\"color\":{\"type\":\"string\"}},\"required\":[\"color\"]}",
+        .execute = tool_rgb_set_color_execute,
+    };
+    register_tool(&rgb);
+    mimi_tool_t home = {
+        .name = "home_control",
+        .description = "Read home status or control fan. action: status, fan_on, fan_off, fan_auto. Modes 0 off 1 on 2 auto. If fan_enabled=0 fan is disconnected.",
+        .input_schema_json = "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"}},\"required\":[\"action\"]}",
+        .execute = home_execute,
+    };
+    register_tool(&home);
     build_tools_json();
 
     ESP_LOGI(TAG, "Tool registry initialized");

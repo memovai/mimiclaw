@@ -27,6 +27,7 @@ idf_component_register(
         "tools/tool_files.c"
         "tools/data/dataproc_tools.c"
         "tools/tool_gpio.c"
+        "tools/tool_rgb_led.c"
         "tools/gpio_policy.c"
         "tools/tool_lua.c"
         "tools/lua_mod_gpio.c"
