@@ -21,6 +21,7 @@
 #include "cron/cron_service.h"
 #include "heartbeat/heartbeat.h"
 #include "skills/skill_loader.h"
+#include "skill_version.h"
 
 #include <string.h>
 #include <sys/stat.h>
@@ -1922,6 +1923,14 @@ esp_err_t serial_cli_init(void)
     const esp_console_cmd_t luat_cmd = { .command = "lua_tools", .help = "Show or set the scripted-skill tier",
         .func = &cmd_lua_tools, .argtable = &luat_args };
     esp_console_cmd_register(&luat_cmd);
+    if (!MIMI_BENCHMARK_ENABLED) {
+        const esp_console_cmd_t version_cmd = {
+            .command = "skill_version",
+            .help = "skill_version save|status|restore <skill> (Lua script only)",
+            .func = cmd_skill_version,
+        };
+        ESP_ERROR_CHECK(esp_console_cmd_register(&version_cmd));
+    }
     const esp_console_cmd_t exp_cmd = { .command = "exp",
         .help = "exp [plan=on|off] [k=N] [guards=on|off] [fault=permille] [lua=on|off]: set and show experiment switches",
         .func = &cmd_exp };
