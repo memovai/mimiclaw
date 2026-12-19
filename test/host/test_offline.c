@@ -56,6 +56,8 @@ int main(void)
     script("error('changed')");
     worker(pending);
     assert(state == IDLE && completed == 2 && delays == 11);
+    unsigned runs;
+    assert(!strcmp(offline_skill_status(&runs), "idle") && runs == 2);
     assert(offline_cmd(4,start) == 0);
     worker(pending);
     assert(state == FAILED && completed == 0);

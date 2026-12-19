@@ -266,6 +266,13 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 </details>
 
+## 在设备上体验
+
+- 在可信局域网中打开 `http://设备IP:18789/live`，查看[实时面板](docs/LIVE_ACTIVITY.md)。面板只读，无需登录，局域网内可见使用统计。
+- 通过串口[定时运行一个本地 Lua 技能](docs/OFFLINE_SKILLS.md)。运行时无需联网或调用模型，重启后任务清除。
+- 用串口命令 `mem_explain "favorite book" 128` 预览 128 字节预算下的画像记忆取舍。终端会显示私人信息。
+- [会话轮转](docs/ARCHITECTURE.md#storage-layout-spiffs)默认关闭，启用后每个会话保留最近两代文件。
+
 ## 记忆
 
 默认 L3 配置会按当前问题对用户资料排序，在字节预算内选取记录，并结合近期事件构造上下文。串口命令 `mem_level`、`mem_stat`、`mem_dump` 可查看配置和内容。

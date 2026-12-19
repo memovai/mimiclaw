@@ -28,7 +28,8 @@ footer{margin-top:2em;flex-wrap:wrap}#stage{color:#ffd2ac}
 <div class="row"><small>Free internal RAM</small><strong id="internal">—</strong></div>
 <svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-label="Free internal memory over recent samples"><polyline id="plot"/></svg>
 <div class="row"><small>Free PSRAM</small><strong id="psram">—</strong></div>
-<footer><span>Totals since boot</span><span>Up to 60 samples · 2s interval</span></footer>
+<div class="row" style="margin-top:1em"><small>Local automation</small><strong id="local">—</strong></div>
+<footer><span>Agent totals since boot</span><span>Up to 60 samples · 2s interval</span></footer>
 </main>
 <script>
 const el=id=>document.getElementById(id), samples=[];
@@ -41,6 +42,7 @@ function render(m){
   const peak=Math.max(1,...samples);
   el('plot').setAttribute('points',samples.map((v,i)=>[300-(samples.length-1-i)*5,98-94*v/peak].join(',')).join(' '));
   for(const k of ['stage','turns','calls','tools'])el(k).textContent=m[k];
+  el('local').textContent=m.local+' · '+m.runs+' completed';
   el('internal').textContent=(m.internal/1024).toFixed(1)+' KiB';
   el('psram').textContent=(m.psram/1048576).toFixed(2)+' MiB';
   el('uptime').textContent='Up '+Math.floor(last/3600)+'h '+Math.floor(last/60%60)+'m '+last%60+'s';

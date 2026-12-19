@@ -251,6 +251,12 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 </details>
 
+## On the board
+
+- Visit `http://BOARD_IP:18789/live` for [live activity](docs/LIVE_ACTIVITY.md). The read-only page exposes usage counts without authentication. Use a trusted network.
+- Use the serial console to [run one local Lua skill on an interval](docs/OFFLINE_SKILLS.md). The job runs without a model or network connection and stops on reboot.
+- [Session rotation](docs/ARCHITECTURE.md#storage-layout-spiffs) is opt-in. It keeps the latest two file generations per chat.
+
 ## Memory
 
 The default L3 memory configuration ranks profile records against the current query and packs them into a byte budget. The board also keeps recent events, editable Markdown notes and per-chat history. The serial commands `mem_level`, `mem_stat` and `mem_dump` inspect the active configuration and its state.

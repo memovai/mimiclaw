@@ -17,7 +17,7 @@ const ctx = vm.createContext({
     async fetch(url) {
         assert.equal(url, '/live.json');
         return {ok: online, async json() {
-            return {stage: 'Calling model', turns: 3, calls: 4, tools: 1,
+            return {local: 'active', runs: 7, stage: 'Calling model', turns: 3, calls: 4, tools: 1,
                     internal: 1024, psram: 2097152, uptime};
         }};
     }
@@ -31,6 +31,7 @@ assert.equal(get('psram').textContent, '2.00 MiB');
 assert.equal(get('internal').textContent, '1.0 KiB');
 assert.equal(get('uptime').textContent, 'Up 1h 0m 1s');
 assert.equal(get('calls').textContent, 4);
+assert.equal(get('local').textContent, 'active · 7 completed');
 for (let i = 0; i < 80; ++i) { uptime++; await retry(); }
 assert.equal(get('plot').points.split(' ').length, 60);
 uptime = 1;

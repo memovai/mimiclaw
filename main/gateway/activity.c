@@ -1,4 +1,5 @@
 #include "activity.h"
+#include "cli/offline_skill.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -33,11 +34,14 @@ static esp_err_t snapshot(httpd_req_t *req)
         [ACTIVITY_MODEL] = "Calling model", [ACTIVITY_TOOL] = "Running tool",
         [ACTIVITY_REPLY] = "Preparing reply"
     };
+    unsigned runs;
+    const char *local = offline_skill_status(&runs);
     char buf[256];
     int n = snprintf(buf, sizeof(buf),
-        "{\"stage\":\"%s\",\"turns\":%u,\"calls\":%u,\"tools\":%u,"
+        "{\"local\":\"%s\",\"runs\":%u,"
+        "\"stage\":\"%s\",\"turns\":%u,\"calls\":%u,\"tools\":%u,"
         "\"uptime\":%" PRId64 ",\"internal\":%zu,\"psram\":%zu}",
-        states[atomic_load(&current)], atomic_load(&turns), atomic_load(&calls),
+        local, runs, states[atomic_load(&current)], atomic_load(&turns), atomic_load(&calls),
         atomic_load(&tools), (int64_t)(esp_timer_get_time() / 1000000),
         heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
         heap_caps_get_free_size(MALLOC_CAP_SPIRAM));

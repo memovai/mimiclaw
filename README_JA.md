@@ -238,6 +238,13 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 </details>
 
+## 実機で試す
+
+- 信頼できる LAN で `http://BOARD_IP:18789/live` を開くと、[稼働状況](docs/LIVE_ACTIVITY.md)を確認できます。読み取り専用で、認証なしで使用統計を閲覧できます。
+- シリアルコンソールから [Lua スキルを 1 件定期実行](docs/OFFLINE_SKILLS.md)できます。実行時のネット接続やモデル呼び出しは不要です。再起動で停止します。
+- `mem_explain "favorite book" 128` で、128 バイト以内で選ばれるプロフィール情報を確認できます。シリアル端末に個人情報が表示されます。
+- [セッションのローテーション](docs/ARCHITECTURE.md#storage-layout-spiffs)は初期設定で無効です。有効にすると各チャットの直近 2 世代を保持します。
+
 ## メモリ
 
 MimiClawはすべてのデータをプレーンテキストファイルとして保存します。直接読み取り・編集可能です：

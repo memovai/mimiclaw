@@ -3,6 +3,12 @@ name: Build
 on: [push, pull_request]
 
 jobs:
+  activity-page:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node test/host/test_activity.mjs
+
   idf-build:
     runs-on: ubuntu-latest
     container:
@@ -23,6 +29,7 @@ jobs:
           bash test/host/run_session.sh
           bash test/host/run_skills.sh
           bash test/host/run_delivery.sh
+          bash test/host/run_offline.sh
           python test/host/test_backup.py
       - name: Build firmware (ESP32-S3)
         shell: bash
