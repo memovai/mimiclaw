@@ -642,6 +642,45 @@ static int cmd_set_search_key(int argc, char **argv)
     return 0;
 }
 
+static int cmd_set_context_key(int argc, char **argv)
+{
+    /* Read outside the REPL so the key never enters line editing or history. */
+    (void)argv;
+    if (argc != 1) {
+        printf("Run set_context_key without arguments.\n");
+        return 1;
+    }
+    printf("Context.dev key (hidden): ");
+    fflush(stdout);
+    char key[128];
+    size_t len = 0;
+    int ch;
+    bool invalid = false;
+    while ((ch = getchar()) != EOF && ch != '\n' && ch != '\r') {
+        if (ch < 33 || ch > 126 || len == sizeof(key) - 1) invalid = true;
+        else key[len++] = (char)ch;
+    }
+    printf("\n");
+    key[len] = '\0';
+    if (invalid || ch == EOF || tool_web_search_set_context_key(key) != ESP_OK) {
+        printf("Failed to save Context.dev key.\n");
+        return 1;
+    }
+    printf("Context.dev key saved.\n");
+    return 0;
+}
+
+static int cmd_clear_context_key(int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 1 || tool_web_search_set_context_key(NULL) != ESP_OK) {
+        printf("Failed to remove Context.dev key. Run clear_context_key without arguments.\n");
+        return 1;
+    }
+    printf("Context.dev key removed.\n");
+    return 0;
+}
+
 /* --- set_tavily_key command --- */
 static struct {
     struct arg_str *key;
@@ -979,6 +1018,7 @@ static int cmd_tool_exec(int argc, char **argv)
 
 /* --- web_search command --- */
 static struct {
+    struct arg_lit *context;
     struct arg_str *query;
     struct arg_end *end;
 } web_search_args;
@@ -1046,7 +1086,8 @@ static int cmd_web_search(int argc, char **argv)
     }
 
     char input_json[640];
-    int n = snprintf(input_json, sizeof(input_json), "{\"query\":\"%s\"}", escaped_query);
+    int n = snprintf(input_json, sizeof(input_json), "{\"query\":\"%s\"%s}", escaped_query,
+                     web_search_args.context->count ? ",\"provider\":\"context\"" : "");
     if (n <= 0 || n >= (int)sizeof(input_json)) {
         printf("Query too long.\n");
         return 1;
@@ -2153,6 +2194,19 @@ esp_err_t serial_cli_init(void)
     };
     esp_console_cmd_register(&search_key_cmd);
 
+    esp_console_cmd_t context_key_cmd = {
+        .command = "set_context_key",
+        .help = "Set Context.dev API key for web_search",
+        .func = &cmd_set_context_key,
+    };
+    esp_console_cmd_register(&context_key_cmd);
+    esp_console_cmd_t clear_context_key_cmd = {
+        .command = "clear_context_key",
+        .help = "Remove the Context.dev web search key",
+        .func = &cmd_clear_context_key,
+    };
+    esp_console_cmd_register(&clear_context_key_cmd);
+
     /* set_tavily_key */
     tavily_key_args.key = arg_str1(NULL, NULL, "<key>", "Tavily Search API key");
     tavily_key_args.end = arg_end(1);
@@ -2226,6 +2280,7 @@ esp_err_t serial_cli_init(void)
     esp_console_cmd_register(&tool_exec_cmd);
 
     /* web_search */
+    web_search_args.context = arg_lit0(NULL, "context", "Use Context.dev only");
     web_search_args.query = arg_str1(NULL, NULL, "<query>", "Search query");
     web_search_args.end = arg_end(1);
     esp_console_cmd_t web_search_cmd = {
