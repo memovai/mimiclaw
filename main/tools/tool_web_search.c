@@ -3,6 +3,10 @@
 #include "proxy/http_proxy.h"
 
 #include <string.h>
+#include <strings.h>
+#include <stdio.h>
+#include <ctype.h>
+#include "esp_timer.h"
 #include <stdlib.h>
 #include "esp_log.h"
 #include "esp_http_client.h"
@@ -17,11 +21,12 @@ typedef enum {
     SEARCH_PROVIDER_NONE = 0,
     SEARCH_PROVIDER_BRAVE,
     SEARCH_PROVIDER_TAVILY,
+    SEARCH_PROVIDER_CONTEXT,
 } search_provider_t;
 
 static char s_brave_key[128] = {0};
 static char s_tavily_key[128] = {0};
-static search_provider_t s_provider = SEARCH_PROVIDER_NONE;
+#define CONTEXT_KEY_SIZE 128
 
 #define SEARCH_BUF_SIZE     (16 * 1024)
 #define SEARCH_RESULT_COUNT 5
@@ -50,6 +55,51 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt)
 
 /* ── Init ─────────────────────────────────────────────────────── */
 
+static bool valid_context_key(const char *key)
+{
+    return key && *key && strlen(key) < CONTEXT_KEY_SIZE &&
+           strspn(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                       "0123456789-._~+/=") == strlen(key);
+}
+
+/* Read on demand so config_reset and key removal also affect running devices. */
+static bool read_context_key(char key[CONTEXT_KEY_SIZE])
+{
+    nvs_handle_t nvs;
+    size_t len = CONTEXT_KEY_SIZE;
+    if (nvs_open(MIMI_NVS_SEARCH, NVS_READONLY, &nvs) != ESP_OK) return false;
+    esp_err_t err = nvs_get_str(nvs, MIMI_NVS_KEY_CONTEXT_KEY, key, &len);
+    nvs_close(nvs);
+    return err == ESP_OK && valid_context_key(key);
+}
+
+esp_err_t tool_web_search_set_context_key(const char *api_key)
+{
+    if (api_key && !valid_context_key(api_key)) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(MIMI_NVS_SEARCH, NVS_READWRITE, &nvs);
+    if (err != ESP_OK) return err;
+    if (api_key) {
+        err = nvs_set_str(nvs, MIMI_NVS_KEY_CONTEXT_KEY, api_key);
+    } else {
+        err = nvs_erase_key(nvs, MIMI_NVS_KEY_CONTEXT_KEY);
+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    }
+    if (err == ESP_OK) err = nvs_commit(nvs);
+    nvs_close(nvs);
+    return err;
+}
+
+static search_provider_t select_provider(cJSON *requested, char key[CONTEXT_KEY_SIZE])
+{
+    const char *name = cJSON_GetStringValue(requested);
+    if (requested && !name) return SEARCH_PROVIDER_NONE;
+    if (*s_tavily_key && (!name || !strcmp(name, "tavily"))) return SEARCH_PROVIDER_TAVILY;
+    if (*s_brave_key && (!name || !strcmp(name, "brave"))) return SEARCH_PROVIDER_BRAVE;
+    if ((!name || !strcmp(name, "context")) && read_context_key(key)) return SEARCH_PROVIDER_CONTEXT;
+    return SEARCH_PROVIDER_NONE;
+}
+
 esp_err_t tool_web_search_init(void)
 {
     /* Start with build-time defaults */
@@ -76,20 +126,9 @@ esp_err_t tool_web_search_init(void)
         nvs_close(nvs);
     }
 
-    if (s_tavily_key[0]) {
-        s_provider = SEARCH_PROVIDER_TAVILY;
-    } else if (s_brave_key[0]) {
-        s_provider = SEARCH_PROVIDER_BRAVE;
-    } else {
-        s_provider = SEARCH_PROVIDER_NONE;
-    }
-
-    if (s_provider == SEARCH_PROVIDER_TAVILY) {
-        ESP_LOGI(TAG, "Web search initialized (provider=tavily)");
-    } else if (s_provider == SEARCH_PROVIDER_BRAVE) {
-        ESP_LOGI(TAG, "Web search initialized (provider=brave)");
-    } else {
-        ESP_LOGW(TAG, "No search API key. Use CLI: set_search_key or set_tavily_key");
+    char key[CONTEXT_KEY_SIZE];
+    if (select_provider(NULL, key) == SEARCH_PROVIDER_NONE) {
+        ESP_LOGW(TAG, "No search key. Use set_search_key, set_tavily_key or set_context_key");
     }
     return ESP_OK;
 }
@@ -411,18 +450,163 @@ static esp_err_t tavily_search_via_proxy(const char *query, search_buf_t *sb)
     return ESP_OK;
 }
 
+/* Cap recursive cJSON stack use and reject embedded NULs before decoding
+ * strings. A truncated string could otherwise change a URL or provider. */
+static bool bounded_json(const char *s)
+{
+    unsigned depth = 0;
+    bool quoted = false;
+    for (; *s; s++) {
+        if (quoted && *s == '\\') {
+            if (!*++s || !strncmp(s, "u0000", 5)) return false;
+        } else if (*s == '"') {
+            quoted = !quoted;
+        } else if (!quoted && (*s == '[' || *s == '{')) {
+            if (++depth > 16) return false;
+        } else if (!quoted && (*s == ']' || *s == '}')) {
+            if (!depth) return false;
+            depth--;
+        }
+    }
+    return !quoted && !depth;
+}
+
+/* Streaming avoids automatic retries and keeps headers out of the body buffer. */
+static bool set_remaining_timeout(esp_http_client_handle_t client, int64_t deadline)
+{
+    int64_t ms = (deadline - esp_timer_get_time()) / 1000;
+    return ms > 0 && esp_http_client_set_timeout_ms(client, (int)ms) == ESP_OK;
+}
+
+static esp_err_t context_search(const char *query, search_buf_t *sb, const char *key)
+{
+    if (http_proxy_is_enabled()) return ESP_ERR_INVALID_STATE;
+    cJSON *body = cJSON_CreateObject();
+    char *payload = NULL;
+    if (body && cJSON_AddStringToObject(body, "query", query) &&
+        cJSON_AddNumberToObject(body, "limit", SEARCH_RESULT_COUNT)) {
+        payload = cJSON_PrintUnformatted(body);
+    }
+    cJSON_Delete(body);
+    if (!payload) return ESP_ERR_NO_MEM;
+
+    esp_http_client_config_t config = {
+        .url = "https://api.context.dev/v1/search",
+        .method = HTTP_METHOD_POST,
+        .disable_auto_redirect = true,
+        .timeout_ms = 15000,
+        .buffer_size = 4096,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+    esp_err_t err = ESP_FAIL;
+    int64_t deadline = esp_timer_get_time() + 15000000;
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    char auth[CONTEXT_KEY_SIZE + 7];
+    snprintf(auth, sizeof(auth), "Bearer %s", key);
+    int len = strlen(payload);
+    if (!client ||
+        esp_http_client_set_header(client, "Authorization", auth) != ESP_OK ||
+        esp_http_client_set_header(client, "Content-Type", "application/json") != ESP_OK ||
+        esp_http_client_set_header(client, "Accept", "application/json") != ESP_OK ||
+        !set_remaining_timeout(client, deadline) ||
+        esp_http_client_open(client, len) != ESP_OK ||
+        !set_remaining_timeout(client, deadline) ||
+        esp_http_client_write(client, payload, len) != len ||
+        !set_remaining_timeout(client, deadline)) goto done;
+
+    int64_t length = esp_http_client_fetch_headers(client);
+    if (length < 0 || length >= (int64_t)sb->cap ||
+        esp_http_client_get_status_code(client) != 200) goto done;
+    do {
+        if (!set_remaining_timeout(client, deadline)) goto done;
+        size_t room = sb->cap - sb->len;
+        int n = esp_http_client_read(client, sb->data + sb->len, room > 1024 ? 1024 : room);
+        if (n < 0) goto done;
+        if (!n) break;
+        sb->len += n;
+        if (sb->len >= sb->cap) goto done;
+        /* The parser can finish before cached chunked bytes are drained. */
+    } while (!length || sb->len < (size_t)length);
+
+    if (esp_http_client_is_complete_data_received(client) &&
+        esp_timer_get_time() < deadline && sb->len &&
+        (!length || sb->len == (size_t)length) && !memchr(sb->data, 0, sb->len)) err = ESP_OK;
+done:
+    if (client) esp_http_client_cleanup(client);
+    free(payload);
+    return err;
+}
+
+/* Display only HTTP(S) links with DNS-style hosts. Never fetch result URLs. */
+static bool safe_result_url(const char *url)
+{
+    const char *host;
+    if (!strncmp(url, "https://", 8)) host = url + 8;
+    else if (!strncmp(url, "http://", 7)) host = url + 7;
+    else return false;
+
+    const char *end = host + strcspn(host, "/?#");
+    if (end - host > 253) return false;
+    const char *label = host;
+    for (const char *p = host; p <= end; p++) {
+        if (p == end || *p == '.') {
+            if (p == label || p - label > 63 || *label == '-' || p[-1] == '-') return false;
+            if (p == end) break;
+            label = p + 1;
+        } else if (!isalnum((unsigned char)*p) && *p != '-') return false;
+    }
+    if (label == host || !isalpha((unsigned char)*label) ||
+        (end - label == 5 && !strncasecmp(label, "local", 5)) ||
+        (end - label == 9 && !strncasecmp(label, "localhost", 9))) return false;
+    for (const char *p = end; *p; p++) {
+        if (*p <= ' ' || (unsigned char)*p >= 127 || strchr("\\<>\"", *p)) return false;
+    }
+    return true;
+}
+
+static const char *context_field(cJSON *item, const char *key, const char *name)
+{
+    const char *s = cJSON_GetStringValue(cJSON_GetObjectItem(item, name));
+    if (!s || !*s || strstr(s, key) ||
+        (*s_brave_key && strstr(s, s_brave_key)) ||
+        (*s_tavily_key && strstr(s, s_tavily_key))) return NULL;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (iscntrl(*p)) return NULL;
+    }
+    return s;
+}
+
+static void format_context_results(cJSON *results, char *output, size_t size, const char *key)
+{
+    size_t used = 0;
+    int count = 0;
+    cJSON *item;
+    cJSON_ArrayForEach(item, results) {
+        const char *url = context_field(item, key, "url");
+        if (!url || !safe_result_url(url)) continue;
+        const char *title = context_field(item, key, "title");
+        const char *desc = context_field(item, key, "description");
+        if (!desc) desc = context_field(item, key, "snippet");
+        int n = snprintf(output + used, size - used, "%d. %s\n   %s\n   %s\n\n",
+                         count + 1, title ? title : "(no title)", url, desc ? desc : "");
+        if (n < 0 || (size_t)n >= size - used) {
+            output[used] = '\0';
+            break;
+        }
+        used += n;
+        if (++count == SEARCH_RESULT_COUNT) break;
+    }
+    if (!count) snprintf(output, size, "No web results found.");
+}
+
 /* ── Execute ──────────────────────────────────────────────────── */
 
 esp_err_t tool_web_search_execute(const char *input_json, char *output, size_t output_size)
 {
-    if (s_provider == SEARCH_PROVIDER_NONE) {
-        snprintf(output, output_size,
-                 "Error: No search API key configured. Set MIMI_SECRET_TAVILY_KEY or MIMI_SECRET_SEARCH_KEY in mimi_secrets.h");
-        return ESP_ERR_INVALID_STATE;
-    }
+    if (!input_json || !output || !output_size) return ESP_ERR_INVALID_ARG;
 
     /* Parse input to get query */
-    cJSON *input = cJSON_Parse(input_json);
+    cJSON *input = bounded_json(input_json) ? cJSON_ParseWithOpts(input_json, NULL, true) : NULL;
     if (!input) {
         snprintf(output, output_size, "Error: Invalid input JSON");
         return ESP_ERR_INVALID_ARG;
@@ -435,7 +619,18 @@ esp_err_t tool_web_search_execute(const char *input_json, char *output, size_t o
         return ESP_ERR_INVALID_ARG;
     }
 
-    ESP_LOGI(TAG, "Searching: %s", query->valuestring);
+    char key[CONTEXT_KEY_SIZE];
+    search_provider_t provider = select_provider(cJSON_GetObjectItem(input, "provider"), key);
+    if (provider == SEARCH_PROVIDER_NONE) {
+        cJSON_Delete(input);
+        snprintf(output, output_size, "Error: Unknown search provider or missing API key");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (provider == SEARCH_PROVIDER_CONTEXT && strlen(query->valuestring) >= 256) {
+        cJSON_Delete(input);
+        snprintf(output, output_size, "Error: Search query too long");
+        return ESP_ERR_INVALID_ARG;
+    }
 
     /* Build URL/query fields */
     char encoded_query[256];
@@ -455,7 +650,13 @@ esp_err_t tool_web_search_execute(const char *input_json, char *output, size_t o
 
     /* Make HTTP request */
     esp_err_t err;
-    if (s_provider == SEARCH_PROVIDER_TAVILY) {
+    if (provider == SEARCH_PROVIDER_CONTEXT) {
+        err = context_search(query_copy, &sb, key);
+        char current[CONTEXT_KEY_SIZE];
+        if (err == ESP_OK && (!read_context_key(current) || strcmp(current, key))) {
+            err = ESP_ERR_INVALID_STATE;
+        }
+    } else if (provider == SEARCH_PROVIDER_TAVILY) {
         if (http_proxy_is_enabled()) {
             err = tavily_search_via_proxy(query_copy, &sb);
         } else {
@@ -481,7 +682,12 @@ esp_err_t tool_web_search_execute(const char *input_json, char *output, size_t o
     }
 
     /* Parse and format results */
-    cJSON *root = cJSON_Parse(sb.data);
+    cJSON *root = NULL;
+    if (provider != SEARCH_PROVIDER_CONTEXT) {
+        root = cJSON_Parse(sb.data);
+    } else if (bounded_json(sb.data)) {
+        root = cJSON_ParseWithOpts(sb.data, NULL, true);
+    }
     free(sb.data);
 
     if (!root) {
@@ -489,7 +695,15 @@ esp_err_t tool_web_search_execute(const char *input_json, char *output, size_t o
         return ESP_FAIL;
     }
 
-    if (s_provider == SEARCH_PROVIDER_TAVILY) {
+    if (provider == SEARCH_PROVIDER_CONTEXT) {
+        cJSON *results = cJSON_GetObjectItemCaseSensitive(root, "results");
+        if (!cJSON_IsArray(results)) {
+            cJSON_Delete(root);
+            snprintf(output, output_size, "Error: Invalid search response");
+            return ESP_FAIL;
+        }
+        format_context_results(results, output, output_size, key);
+    } else if (provider == SEARCH_PROVIDER_TAVILY) {
         format_tavily_results(root, output, output_size);
     } else {
         format_results(root, output, output_size);
@@ -509,9 +723,6 @@ esp_err_t tool_web_search_set_key(const char *api_key)
     nvs_close(nvs);
 
     strncpy(s_brave_key, api_key, sizeof(s_brave_key) - 1);
-    if (s_provider == SEARCH_PROVIDER_NONE) {
-        s_provider = SEARCH_PROVIDER_BRAVE;
-    }
     ESP_LOGI(TAG, "Search API key saved");
     return ESP_OK;
 }
@@ -525,7 +736,6 @@ esp_err_t tool_web_search_set_tavily_key(const char *api_key)
     nvs_close(nvs);
 
     strncpy(s_tavily_key, api_key, sizeof(s_tavily_key) - 1);
-    s_provider = SEARCH_PROVIDER_TAVILY;
     ESP_LOGI(TAG, "Tavily API key saved");
     return ESP_OK;
 }

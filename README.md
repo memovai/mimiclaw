@@ -284,13 +284,15 @@ The agent dispatches registered tools locally. File tools support paged reads. C
 
 | Tool | Description |
 |------|-------------|
-| `web_search` | Search the web via Tavily (preferred) or Brave for current information |
+| `web_search` | Search the web via Tavily (preferred), Brave, or [Context.dev](docs/tool-setup/CONTEXT_SETUP.md) |
 | `get_current_time` | Fetch current date/time via HTTP and set the system clock |
 | `cron_add` | Schedule a recurring or one-shot task (the LLM creates cron jobs on its own) |
 | `cron_list` | List all scheduled cron jobs |
 | `cron_remove` | Remove a cron job by ID |
 
 To enable web search, set a [Tavily API key](https://app.tavily.com/home) via `MIMI_SECRET_TAVILY_KEY` (preferred), or a [Brave Search API key](https://brave.com/search/api/) via `MIMI_SECRET_SEARCH_KEY` in `mimi_secrets.h`.
+
+For optional [Context.dev web search](docs/tool-setup/CONTEXT_SETUP.md), run `set_context_key` and enter your own key at the prompt. Try `web_search --context "ESP-IDF HTTP client"`. Without a provider selection, the first configured service wins in order of Tavily, Brave, then Context.dev. Failed searches do not switch services.
 
 ## Cron Tasks
 

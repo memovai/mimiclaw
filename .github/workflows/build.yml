@@ -30,6 +30,7 @@ jobs:
           bash test/host/run_skills.sh
           bash test/host/run_delivery.sh
           bash test/host/run_context.sh
+          bash test/host/run_web_search.sh
           bash test/host/run_skill_version.sh
           bash test/host/run_offline.sh
           python test/host/test_backup.py
