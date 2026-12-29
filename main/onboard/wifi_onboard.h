@@ -10,6 +10,6 @@ typedef enum {
 /**
  * Start WiFi onboarding/configuration portal.
  * CAPTIVE mode opens DNS hijack + config page and blocks forever.
- * ADMIN mode keeps a local config hotspot alive without captive redirects.
+ * ADMIN mode serves the portal over the connected LAN without opening an AP.
  */
 esp_err_t wifi_onboard_start(wifi_onboard_mode_t mode);

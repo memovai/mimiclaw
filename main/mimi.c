@@ -29,6 +29,7 @@
 #include "heartbeat/heartbeat.h"
 #include "skills/skill_loader.h"
 #include "onboard/wifi_onboard.h"
+#include "onboard/device_pair.h"
 
 static const char *TAG = "mimi";
 
@@ -130,6 +131,8 @@ void app_main(void)
                       "For a blank board, flash the complete image.");
         return;
     }
+
+    device_pair_init();
 
     /* Initialize subsystems */
     ESP_ERROR_CHECK(message_bus_init());
