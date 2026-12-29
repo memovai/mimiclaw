@@ -4,16 +4,16 @@
 
 /**
  * Initialize and start the WebSocket server on MIMI_WS_PORT.
- * Allows external clients to interact with the Agent via JSON messages.
+ * Upgrade requests require the current device bearer token.
  *
  * Protocol:
- *   Inbound:  {"type":"message","content":"hello","chat_id":"ws_client1"}
+ *   Inbound:  {"type":"message","content":"hello"}
  *   Outbound: {"type":"response","content":"Hi!","chat_id":"ws_client1"}
  */
 esp_err_t ws_server_start(void);
 
 /**
- * Send a text message to a specific WebSocket client by chat_id.
+ * Queue a reply by server-assigned chat_id. ESP_OK confirms enqueue only.
  * @param chat_id  Client identifier (assigned on connection)
  * @param text     Message text
  */
