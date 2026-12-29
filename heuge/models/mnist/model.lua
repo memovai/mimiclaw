@@ -50,7 +50,22 @@ for i = 1, 200 do h[i] = math.sqrt(h[i]/total) end
 local digit, best, second = nil, -math.huge, -math.huge
 for c = 1, 10 do
     local score, row = bias[c], weights[c]
-    for i = 1, 200 do score = score + h[i]*(row:byte(i)-79) end
+    if params then
+        -- HGE0 stores feature-major signed nibbles and nine Q8 offsets.
+        -- Class zero is the reference, with an implicit score of zero.
+        score = 0
+        if c > 1 then
+            score = string.unpack("<i2", params, 901+2*(c-2))/256
+            for i = 1, 200 do
+                local k = (i-1)*9+c-2
+                local pair = params:byte(k//2+1)
+                local v = k%2 == 0 and (pair >> 4) or (pair & 15)
+                score = score + h[i]*((v ~ 8)-8)
+            end
+        end
+    else
+        for i = 1, 200 do score = score + h[i]*(row:byte(i)-79) end
+    end
     if score > best then
         digit, second, best = c-1, best, score
     elseif score > second then

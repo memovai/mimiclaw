@@ -11,6 +11,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "heuge/models/mnist"))
 from evaluate import SHA256
 from train import features
+from harness import Harness
+from evaluate import encode
 
 
 # Experimental host envelope. Digest detects corruption, not publisher identity.
@@ -39,7 +41,7 @@ def round_trip(codes, offsets, bits):
     bias = np.frombuffer(blob, "<i2", count=n, offset=len(blob)-2*n)
     np.testing.assert_array_equal(recovered, codes)
     np.testing.assert_array_equal(bias, offsets)
-    return recovered.astype(float), bias / (1 << frac), len(blob)
+    return recovered.astype(float), bias / (1 << frac), blob
 
 
 def candidates(x, labels, valid, truth):
@@ -72,25 +74,48 @@ def quantize(weights, bias, reg, ref, valid, truth):
             offsets = np.rint(256 * scale * bias)
             if np.abs(offsets).max() > 32767:
                 continue
-            decoded, intercept, size = round_trip(codes, offsets, bits)
+            decoded, intercept, blob = round_trip(codes, offsets, bits)
             scores = valid @ decoded + intercept
             if ref is not None:
                 scores = np.column_stack([np.zeros(len(valid)), scores])
             pred = scores.argmax(axis=1)
             yield dict(reference=ref, bits=bits, clip=clip, ridge=reg,
-                       parameter_bytes=size-64, package_bytes=size,
-                       correct=int(np.sum(pred == truth)), total=len(truth))
+                       parameter_bytes=len(blob)-64, package_bytes=len(blob),
+                       correct=int(np.sum(pred == truth)), total=len(truth)), blob, pred
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--export", type=Path, help="write the best compatible 982-byte HGE0 package")
+    parser.add_argument("--replay", action="store_true", help="compare all validation predictions to Lua")
+    parser.add_argument("--port", help="replay on a board instead of the host")
     args = parser.parse_args()
     if hashlib.sha256(args.archive.read_bytes()).hexdigest() != SHA256:
         parser.error("expected canonical Keras MNIST archive")
     with np.load(args.archive) as data:
-        x, y = features(data["x_train"]), data["y_train"]
-    trials = list(candidates(x[:50000], y[:50000], x[50000:], y[50000:]))
+        images, y = data["x_train"], data["y_train"]
+        x = features(images)
+    results = list(candidates(x[:50000], y[:50000], x[50000:], y[50000:]))
+    trials = [r for r, _, _ in results]
+    if args.export or args.replay:
+        _, package, expected = max((row for row in results if row[0]["package_bytes"] == 982),
+                                   key=lambda row: row[0]["correct"])
+        if args.replay:
+            with Harness(args.port) as runner:
+                reply = runner.request({"op": "stage", "package": package.hex()})
+                if not reply.get("staged"):
+                    raise RuntimeError(reply)
+                try:
+                    for i, image in enumerate(images[50000:]):
+                        reply = runner.request({"op": "trial", "model": "mnist", "input": encode(image)})
+                        if reply.get("value") != expected[i]:
+                            raise RuntimeError(f"prediction mismatch at {i}: {reply}")
+                    print(f"Matched all {len(expected)} Lua predictions", file=sys.stderr)
+                finally:
+                    runner.request({"op": "discard"})
+        if args.export:
+            args.export.write_bytes(package)
     best = [max((r for r in trials if r["parameter_bytes"] == size),
                 key=lambda r: r["correct"])
             for size in sorted({r["parameter_bytes"] for r in trials})]

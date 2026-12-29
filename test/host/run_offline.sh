@@ -17,10 +17,10 @@ for file in "$lua"/lua/*.c; do
     esac
     core+=("$file")
 done
-"${CC:-cc}" -std=gnu11 -O1 -g -fsanitize=address,undefined -Wno-deprecated-declarations \
+"${CC:-cc}" -std=gnu11 -DHEUGE_MBEDTLS -O1 -g -fsanitize=address,undefined -Wno-deprecated-declarations \
     '-DMBEDTLS_CONFIG_FILE="sha_config.h"' -I"$tls/include" \
     "$tls/library/sha256.c" "$tls/library/platform_util.c" \
     -I"$out" -Itest/host/shim -Imain -I"$json" -I"$lua/include" -I"$lua/lua" \
-    test/host/test_offline.c main/heuge/heuge.c "${core[@]}" "$json/cJSON.c" "$lua/src/lua_mod_json.c" \
+    test/host/test_offline.c main/heuge/heuge.c main/heuge/build.c "${core[@]}" "$json/cJSON.c" "$lua/src/lua_mod_json.c" \
     "$lua/src/lua_mod_log.c" -lm -o "$out/test"
 (cd "$out" && ./test)

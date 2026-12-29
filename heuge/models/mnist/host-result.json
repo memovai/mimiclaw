@@ -6,14 +6,14 @@
     "input_bytes": 392,
     "encoding": "gray4-28x28",
     "output": "digit",
-    "source_bytes": 4045
+    "source_bytes": 4596
   },
   "total": 10000,
   "correct": 9882,
   "accuracy": 0.9882,
-  "median_us": 355.0,
-  "p95_us": 422.0,
-  "peak_lua_bytes": 43539,
+  "median_us": 360.0,
+  "p95_us": 407.0,
+  "peak_lua_bytes": 41060,
   "confusion": [
     [
       979,

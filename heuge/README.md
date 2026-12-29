@@ -8,7 +8,7 @@ MNIST is the first example. Training, drawing and dataset scoring live under
 
 ## Run locally
 
-From the repository root, use Python 3.10+, Bash and a C compiler. The host
+From the repository root, use Python 3.10+, Bash and a C compiler. Linux hosts need OpenSSL development headers or IDF_PATH set to ESP-IDF 5.5.2. The host
 runner and drawing pad use the Python standard library. No account, hardware,
 dataset download or Python ML package is needed for inference.
 
@@ -65,6 +65,67 @@ The serial and local skill paths require no Wi-Fi or LLM. Data supplied via
 chat may still go to the configured provider. A failed Lua call raises an error.
 The firmware Lua switch gates both entry points.
 
+## Fit a threshold without a cloud model
+
+The host runner, USB console and Lua skills can fit a binary classifier from
+two labeled splits. Each observation is four hex characters, a uint8 reading
+followed by label 00 or 01. Provide 2–256 observations per split, including
+both classes. Collect independent examples for validation. The runtime cannot
+tell whether a reading was collected twice.
+
+```sh
+printf '%s\n' '{"op":"fit","train":"0000ff01","valid":"1200ee01"}' \
+  '{"op":"run","model":"threshold","input":"8000c8"}' | python3 experiments/heuge/harness.py
+```
+
+On USB the equivalent commands are `heuge fit 0000ff01 1200ee01` and
+`heuge run threshold 8000c8`. In Lua use the returned parameters directly.
+
+```lua
+local params, correct, total = heuge.fit_threshold("0000ff01", "1200ee01")
+if not params then return {error=correct} end
+local value, gap = heuge.run("threshold", params .. "c8")
+return {value=value, gap=gap, correct=correct, total=total}
+```
+
+The example returns 8000 (cut 128, normal direction) and predicts 1 for
+200. These synthetic samples illustrate the API. The fitter counts each
+uint8 value per class and scans cuts in both directions, maximizing balanced
+training accuracy. It breaks ties by separation from the nearest training
+observation. It rejects training results no better than chance and requires
+more than half of each validation class to be correct. A failed fit returns
+`nil, reason` in Lua. The caller retains the two parameter bytes. Nothing is
+automatically saved, published or wired to an actuator.
+
+## Replay a compact candidate in RAM
+
+With the MNIST archive and Python dependencies described below, run
+
+```sh
+python3 experiments/heuge/search_budget.py build/mnist.npz --export build/mnist.hge --replay
+python3 heuge/models/mnist/evaluate.py build/mnist.npz --package build/mnist.hge
+```
+
+The first command picks the best validation result in the supported format
+and checks all 10,000 validation predictions against Lua. The second scores
+the frozen candidate on the separate official test split. Add `--port PORT`
+to run inference on USB. The search itself runs on the host.
+
+The console accepts one volatile HGE0 candidate via `heuge stage HEX`.
+Use `heuge trial mnist HEX` to run it and `heuge discard` to clear it.
+JSONL uses `stage` with a `package` hex field, `trial` with the same fields
+as `run`, and `discard`. Keep the same host process open across requests.
+A failed stage leaves the prior candidate intact. The fixed 982-byte format
+contains 900 bytes of signed 4-bit weights, nine signed little-endian Q8
+offsets and 64 bytes of metadata and checksum. The checksum detects corruption.
+Use only a trusted local connection. No Lua source is accepted. Staging never
+changes the bundled model or the predictions of normal skills.
+
+The [host trial](models/mnist/host-trial.json) scored **9,651/10,000**.
+It uses the same Lua feature extractor and an extra 918-byte RAM slot.
+Package size excludes shared code and the firmware still contains the original
+weights. The two training procedures and training set sizes differ.
+
 ## Add a model
 
 1. Add `heuge/models/<name>/manifest.json`. Use lowercase identifiers, a
@@ -92,7 +153,7 @@ gets a fresh VM with a 128 KiB allocation cap and a 500,000-instruction hook.
 It has restricted base, math and string functions and no tool bridge, GPIO,
 filesystem, imports or network access. Only trusted, build-time models are
 supported. The instruction hook cannot bound time inside C library calls.
-There is no remote model upload or on-device training. Recheck saved offline
+Only fixed-format data can be staged over the local console. Recheck saved offline
 jobs after firmware upgrades because their script digest does not pin the
 firmware's models.
 
@@ -126,7 +187,7 @@ still produce a digit.
 
 The [host result](models/mnist/host-result.json) records **9,882/10,000**
 correct on the untouched test split, including a confusion matrix with true
-labels as rows. The 4,045-byte source size excludes the runtime. Latency and
+labels as rows. The 4,596-byte source size excludes the runtime. Latency and
 heap measurements are from an arm64 macOS host. USB hardware measurements
 and accuracy on freehand drawings remain unverified.
 

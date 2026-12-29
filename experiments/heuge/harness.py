@@ -37,13 +37,26 @@ class Harness:
             return {"error": "invalid_request"}
         if req.get("op") == "list":
             command = "heuge list"
-        elif req.get("op") == "run":
+        elif req.get("op") == "fit":
+            parts = [req.get("train"), req.get("valid")]
+            if not all(isinstance(v, str) and re.fullmatch(r"(?:[a-fA-F0-9]{2}0[01]){1,256}", v)
+                       for v in parts):
+                return {"error": "invalid_samples"}
+            command = "heuge fit " + " ".join(parts)
+        elif req.get("op") == "stage":
+            blob = req.get("package")
+            if not isinstance(blob, str) or not re.fullmatch("[a-fA-F0-9]{1964}", blob):
+                return {"error": "invalid_package"}
+            command = "heuge stage " + blob
+        elif req.get("op") == "discard":
+            command = "heuge discard"
+        elif req.get("op") in ("run", "trial"):
             name, data = req.get("model"), req.get("input")
             if not (isinstance(name, str) and re.fullmatch("[a-z][a-z0-9_-]{0,31}", name)
                     and isinstance(data, str) and re.fullmatch("[0-9a-fA-F]{2,2048}", data)
                     and len(data) % 2 == 0):
                 return {"error": "invalid_input"}
-            command = f"heuge run {name} {data}"
+            command = f"heuge {req['op']} {name} {data}"
         else:
             return {"error": "invalid_request"}
 
@@ -76,8 +89,13 @@ class Harness:
         if "error" not in reply:
             if req["op"] == "list" and "models" not in reply:
                 raise RuntimeError("expected model list")
-            if req["op"] == "run" and reply.get("model") != name:
-                raise RuntimeError("unexpected model")
+            if req["op"] in ("run", "trial") and (
+                    reply.get("model") != name or reply.get("trial", False) != (req["op"] == "trial")):
+                raise RuntimeError("unexpected model or trial state")
+            if req["op"] in ("stage", "discard") and reply.get("staged") != (req["op"] == "stage"):
+                raise RuntimeError("unexpected staging state")
+            if req["op"] == "fit" and reply.get("model") != "threshold":
+                raise RuntimeError("unexpected fit response")
         return reply
 
 

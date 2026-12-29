@@ -83,6 +83,8 @@ int main(void)
     heuge_register();
     assert(command(2, (char *[]){"heuge","list"}) == 1);
     script("assert(gpio and not storage and not skill and not tool and not io and not os) "
+           "local p,n,m = heuge.fit_threshold('0000ff01','1100ee01') "
+           "assert(p=='8000' and n==2 and m==2 and heuge.run('threshold',p..'c8')==1) "
            "local row = string.rep('0',12)..'fff'..string.rep('0',13) "
            "local pad = string.rep('0',112) "
            "local value, gap = heuge.run('mnist',pad..row:rep(20)..pad) "

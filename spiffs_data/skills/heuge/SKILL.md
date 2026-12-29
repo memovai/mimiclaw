@@ -16,3 +16,15 @@ probability. A blank image raises an error.
     return {digit=value, margin=margin}
 
 Use the serial console command `heuge list` for installed models and versions.
+
+For a binary sensor classifier, call `heuge.fit_threshold(train, valid)`
+locally on two independent labeled splits. Each sample is two hex digits
+for a uint8 reading and 00 or 01 for its label. Require both classes per
+split. Never invent labels or silently reuse training data for validation.
+
+    local params, correct, total = heuge.fit_threshold(args.train, args.valid)
+    if not params then return {error=correct} end
+    local value, gap = heuge.run("threshold", params .. args.reading)
+    return {params=params, correct=correct, total=total, value=value, margin=gap}
+
+Parameters are returned to the caller. Fitting does not install a model.
