@@ -126,7 +126,7 @@ main/
 │   ├── tool_registry.h     Tool definition struct, register/dispatch API
 │   ├── tool_registry.c     Tool registration, JSON schema builder, dispatch by name
 │   ├── tool_web_search.h   Web search tool API
-│   └── tool_web_search.c   Brave Search API via HTTPS (direct + proxy)
+│   └── tool_web_search.c   Tavily and Brave (direct + proxy), Context.dev (direct HTTPS)
 │
 ├── memory/
 │   ├── memory_store.h      Long-term + daily memory API
