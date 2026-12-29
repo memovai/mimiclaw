@@ -52,6 +52,7 @@ static const char *mock_ssid;
 #define esp_netif_create_default_wifi_sta() ((void)0)
 #define WIFI_INIT_CONFIG_DEFAULT() 0
 #define esp_wifi_init(c) ESP_OK
+#define esp_wifi_set_storage(c) ESP_OK
 #define esp_wifi_set_mode(...) ESP_OK
 #define esp_wifi_set_config(...) ESP_OK
 #define esp_wifi_start() ESP_OK
@@ -65,7 +66,8 @@ static const char *mock_ssid;
 #define nvs_get_str(h,k,d,n) (!mock_ssid ? ESP_ERR_NVS_NOT_FOUND : (strcpy(d,strcmp(k,"ssid") ? "" : mock_ssid), ESP_OK))
 #define nvs_set_str(...) ESP_OK
 #define nvs_close(h) ((void)0)
-#define nvs_commit(h) ESP_OK
+static esp_err_t commit_result = ESP_OK;
+#define nvs_commit(h) commit_result
 #include "wifi/wifi_manager.c"
 
 static void fire(void)
@@ -79,6 +81,12 @@ static void fire(void)
 int main(void)
 {
     assert(wifi_manager_init() == ESP_OK);
+    assert(wifi_manager_set_credentials("", "") == ESP_ERR_INVALID_ARG);
+    assert(wifi_manager_set_credentials("123456789012345678901234567890123", "") == ESP_ERR_INVALID_ARG);
+    commit_result = ESP_FAIL;
+    assert(wifi_manager_set_credentials("home", "password") == ESP_FAIL);
+    commit_result = ESP_OK;
+    assert(wifi_manager_set_credentials("home", "password") == ESP_OK);
     assert(wifi_manager_start() == ESP_ERR_NOT_FOUND);
     mock_ssid = "";
     assert(wifi_manager_start() == ESP_ERR_NOT_FOUND);

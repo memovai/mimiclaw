@@ -32,35 +32,26 @@ router two minutes later and check that the board acquires an address without
 manual setup. Repeat after initial connection and verify services are not started twice.
 
 
-## Requirements
+## First-time setup
 
-- a firmware build with the Wi-Fi onboarding portal enabled
-- an ESP32-S3 board powered on and booted normally
-- a phone or laptop that can join the temporary `MimiClaw-XXXX` network
+1. Boot a board without a configured SSID. On a private USB serial console, run `pair`.
+2. Join `MimiClaw-XXXX` using the **Setup WiFi password** (WPA2).
+3. Open `http://192.168.4.1/` and enter the separate **Device token**. Choose **Unlock settings**.
+4. Select your network, enter its password and add any model or bot credentials.
+5. Choose **Save & Restart**. Check the new address with `wifi_status` over USB.
 
-## First-Time Setup
+The password and token change on every reboot. Keep the output of `pair` out of
+logs, issue reports and chat. Use `doctor` to inspect connectivity, clock and
+the last model result locally.
 
-1. Power on the device.
-2. Wait for the onboarding hotspot `MimiClaw-XXXX` to appear.
-3. Join that hotspot from your phone or laptop.
-4. Open `http://192.168.4.1` if the captive page does not open automatically.
-5. Fill in at least:
-   - `SSID`
-   - `Password`
-6. Add optional settings if needed:
-   - `API Key`
-   - `Model`
-   - `Provider`
-   - `Telegram`
-   - `Feishu`
-   - `Proxy`
-   - `Search`
-7. Click `Save & Restart`.
-8. Wait for the device to reboot and join your normal Wi-Fi network.
+## Updating settings later
 
-## Updating Settings Later
-
-If the firmware keeps the admin AP online after normal Wi-Fi connection, you can reconnect to `MimiClaw-XXXX` later and open `http://192.168.4.1` again.
+Once connected, the board serves settings at `http://BOARD_IP/` on the LAN
+without a separate setup hotspot. Run `pair` again to unlock the page.
+Use a trusted isolated network. HTTP and WebSocket traffic is unencrypted.
+The HTML shell and read-only activity view are public. The `/config`, `/scan`
+and `/save` endpoints and WebSocket handshake require the header
+`Authorization: Bearer <device-token>`.
 
 The page prefills public fields. The Wi-Fi password, model API key, bot token,
 Feishu app secret and both search keys are write-only. Leave them blank to
@@ -96,31 +87,10 @@ To reset connection settings from a private serial terminal, use:
 mimi> config_reset
 ```
 
+This leaves compiled defaults, Telegram ownership and offline jobs intact.
+
 ## Troubleshooting
 
-### No `MimiClaw-XXXX` hotspot appears
-
-- verify that the running firmware actually includes the onboarding portal
-- if the device already connects successfully and does not keep the admin AP online, clear Wi-Fi config and reboot
-- confirm the board has finished booting before scanning for Wi-Fi
-
-### The page still shows old values
-
-- refresh the page manually
-- reconnect to the AP and open `http://192.168.4.1` again
-- if needed, restart the browser once to clear stale captive portal state
-
-### The build-time provider/model do not show up
-
-If the device already has `model` or `provider` saved in NVS, the saved values win over `main/mimi_secrets.h`.
-
-To return to build-time defaults:
-
-- clear those fields in the portal and save, or
-- run `config_reset`
-
-## Notes
-
-- The onboarding AP is typically local-only and intended for nearby configuration.
-- Current onboarding implementations may use an open AP for simplicity, so avoid leaving it exposed longer than necessary.
-- If your deployment needs stronger local protection, add an AP password before using the flow in production.
+- **No hotspot** — Check `wifi_status`. A configured SSID triggers retries even when the router is offline. Use the serial recovery steps above.
+- **Unlock failed** — Check the board address, reload the page and use the current device token from `pair`.
+- **Unexpected model or provider** — Clear the saved override and restart to use the compiled default.

@@ -166,7 +166,6 @@ static esp_err_t http_get_scan(httpd_req_t *req)
 static esp_err_t http_get_config(httpd_req_t *req)
 {
     if (device_pair_authorize(req) != ESP_OK) return ESP_FAIL;
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     cJSON *root = onboard_public_config();
     if (!root) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Cannot read configuration");
@@ -191,7 +190,7 @@ static esp_err_t http_post_save(httpd_req_t *req)
 {
     if (device_pair_authorize(req) != ESP_OK) return ESP_FAIL;
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    int total_len = req->content_len;
+    size_t total_len = req->content_len;
     if (total_len <= 0 || total_len > 2048) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad length");
         return ESP_FAIL;
@@ -203,7 +202,7 @@ static esp_err_t http_post_save(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    int received = 0;
+    size_t received = 0;
     while (received < total_len) {
         int ret = httpd_req_recv(req, buf + received, total_len - received);
         if (ret <= 0) {

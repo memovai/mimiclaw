@@ -240,6 +240,8 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 ## 実機で試す
 
+非公開の USB シリアル端末で `doctor` を実行すると診断結果を、`pair` を実行すると設定用 Wi-Fi パスワードと端末トークンを確認できます。両方とも再起動ごとに変わります。[設定画面](docs/WIFI_ONBOARDING_AP.md)と WebSocket の通信は暗号化されないため、信頼できるネットワークでのみ使用してください。
+
 - 信頼できる LAN で `http://BOARD_IP:18789/live` を開くと、[稼働状況](docs/LIVE_ACTIVITY.md)を確認できます。読み取り専用で、認証なしで使用統計を閲覧できます。
 - シリアルコンソールから [Lua スキルを 1 件定期実行](docs/OFFLINE_SKILLS.md)できます。実行時のネット接続やモデル呼び出しは不要です。`offline start` は一時実行、`offline save` は再起動時に検証して再開します。
 - `skill_version` で [Lua スクリプトの保存と復元](docs/SKILL_VERSION.md)ができます。復元前に `offline stop` で自動再開を解除してください。
@@ -289,7 +291,7 @@ MimiClawにはcronスケジューラが内蔵されており、AIが自律的に
 
 ## その他の機能
 
-- **WebSocketゲートウェイ** — ポート18789、LAN内から任意のWebSocketクライアントで接続
+- **WebSocketゲートウェイ**はポート 18789 で、接続時に `Authorization: Bearer <device-token>` が必要です。
 - **OTAアップデート** — WiFi経由でファームウェア更新、USB不要
 - **デュアルコア** — ネットワークI/OとAI処理が別々のCPUコアで動作
 - **HTTPプロキシ** — CONNECTトンネル対応、制限付きネットワークに対応

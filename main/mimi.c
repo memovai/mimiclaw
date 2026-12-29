@@ -180,7 +180,7 @@ void app_main(void)
     ESP_LOGI(TAG, "WiFi connected: %s", wifi_manager_get_ip());
 
     if (wifi_onboard_start(WIFI_ONBOARD_MODE_ADMIN) != ESP_OK) {
-        ESP_LOGW(TAG, "Local admin portal unavailable; continuing without config hotspot");
+        ESP_LOGW(TAG, "Local admin portal unavailable; continuing without LAN settings");
     }
 
     {

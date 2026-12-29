@@ -2,6 +2,7 @@
 #include "serial_cli.h"
 #include "onboard/device_pair.h"
 #include "cli_search.h"
+#include "clock/clock_service.h"
 #include "offline_skill.h"
 #include "mimi_config.h"
 #include "memory/mem_level.h"
@@ -137,8 +138,12 @@ static int cmd_wifi_set(int argc, char **argv)
         arg_print_errors(stderr, wifi_set_args.end, argv[0]);
         return 1;
     }
-    wifi_manager_set_credentials(wifi_set_args.ssid->sval[0],
-                                  wifi_set_args.password->sval[0]);
+    esp_err_t err = wifi_manager_set_credentials(wifi_set_args.ssid->sval[0],
+                                                 wifi_set_args.password->sval[0]);
+    if (err != ESP_OK) {
+        printf("WiFi save failed (%s). Check credentials and retry.\n", esp_err_to_name(err));
+        return 1;
+    }
     printf("WiFi credentials saved. Restart to apply.\n");
     return 0;
 }
@@ -1607,7 +1612,7 @@ static int cmd_doctor(int argc, char **argv)
     size_t total = 0, used = 0;
     printf("WiFi: %s\n", wifi_manager_is_connected() ? "connected" :
            wifi_manager_has_credentials() ? "disconnected" : "not configured");
-    printf("Clock: %s\n", time(NULL) >= 1704067200 ? "date plausible" : "not set");
+    printf("Clock: %s\n", clock_service_valid(time(NULL)) ? "date plausible" : "not set");
     printf("Model key: %s. %s\n", llm_key_configured() ? "present" : "missing",
            model_hint(llm_last_result()));
     int64_t owner = telegram_owner_get();

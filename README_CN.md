@@ -268,6 +268,8 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 ## 在设备上体验
 
+在私密 USB 串口里运行 `doctor` 查看本地诊断，运行 `pair` 获取配网热点密码和设备令牌。两者每次重启都会更换。[管理页面](docs/WIFI_ONBOARDING_AP.md)和 WebSocket 使用明文传输，只在可信网络使用。
+
 - 在可信局域网中打开 `http://设备IP:18789/live`，查看[实时面板](docs/LIVE_ACTIVITY.md)。面板只读，无需登录，局域网内可见使用统计。
 - 通过串口[定时运行一个本地 Lua 技能](docs/OFFLINE_SKILLS.md)。运行时无需联网或调用模型。`offline start` 仅本次启动有效，`offline save` 可在重启校验通过后恢复。
 - 用 `skill_version` [保存或恢复 Lua 脚本检查点](docs/SKILL_VERSION.md)。回滚前执行 `offline stop` 并确认 `saved=none`。
@@ -318,7 +320,7 @@ MimiClaw 内置 cron 调度器，让 AI 可以自主安排任务。LLM 可以通
 
 ## 其他功能
 
-- **WebSocket 网关** — 端口 18789，局域网内用任意 WebSocket 客户端连接
+- **WebSocket 网关**使用端口 18789，握手时需发送 `Authorization: Bearer <device-token>`。
 - **OTA 更新** — WiFi 远程刷固件，无需 USB
 - **双核** — 网络 I/O 和 AI 处理分别跑在不同 CPU 核心
 - **HTTP 代理** — CONNECT 隧道，适配受限网络

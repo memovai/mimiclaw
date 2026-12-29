@@ -253,6 +253,8 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 ## On the board
 
+Use a private USB console to run `doctor` for local diagnostics or `pair` for the setup Wi-Fi password and device token. Both credentials change on reboot. Use [settings and WebSocket](docs/WIFI_ONBOARDING_AP.md) only on trusted networks because traffic is unencrypted.
+
 - Visit `http://BOARD_IP:18789/live` for [live activity](docs/LIVE_ACTIVITY.md). The read-only page exposes usage counts without authentication. Use a trusted network.
 - Use the serial console to [run one local Lua skill on an interval](docs/OFFLINE_SKILLS.md). Use `offline start` for a temporary job or `offline save` for verified restart without a model or network.
 - [Save or restore a Lua checkpoint](docs/SKILL_VERSION.md) with `skill_version`. Stop and disarm scheduled scripts before rolling back.
@@ -306,7 +308,7 @@ This turns MimiClaw into a proactive assistant — write tasks to `HEARTBEAT.md`
 
 ## Also Included
 
-- **WebSocket gateway** on port 18789 — connect from your LAN with any WebSocket client
+- **WebSocket gateway** on port 18789 requires `Authorization: Bearer <device-token>` during the handshake.
 - **OTA updates** — flash new firmware over WiFi, no USB needed
 - **Dual-core** — network I/O and AI processing run on separate CPU cores
 - **HTTP proxy** — CONNECT tunnel support for restricted networks

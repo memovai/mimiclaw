@@ -101,6 +101,8 @@ esp_err_t wifi_manager_init(void)
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    /* App NVS owns STA credentials. Keep the per-boot setup AP in RAM. */
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
 
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL, NULL));
@@ -189,14 +191,16 @@ const char *wifi_manager_get_ip(void)
 
 esp_err_t wifi_manager_set_credentials(const char *ssid, const char *password)
 {
+    if (!ssid || !*ssid || !password || strlen(ssid) > 32 || strlen(password) > 64)
+        return ESP_ERR_INVALID_ARG;
     nvs_handle_t nvs;
-    ESP_ERROR_CHECK(nvs_open(MIMI_NVS_WIFI, NVS_READWRITE, &nvs));
-    ESP_ERROR_CHECK(nvs_set_str(nvs, MIMI_NVS_KEY_SSID, ssid));
-    ESP_ERROR_CHECK(nvs_set_str(nvs, MIMI_NVS_KEY_PASS, password));
-    ESP_ERROR_CHECK(nvs_commit(nvs));
+    esp_err_t err = nvs_open(MIMI_NVS_WIFI, NVS_READWRITE, &nvs);
+    if (err != ESP_OK) return err;
+    err = nvs_set_str(nvs, MIMI_NVS_KEY_SSID, ssid);
+    if (err == ESP_OK) err = nvs_set_str(nvs, MIMI_NVS_KEY_PASS, password);
+    if (err == ESP_OK) err = nvs_commit(nvs);
     nvs_close(nvs);
-    ESP_LOGI(TAG, "WiFi credentials saved for SSID: %s", ssid);
-    return ESP_OK;
+    return err;
 }
 
 EventGroupHandle_t wifi_manager_get_event_group(void)

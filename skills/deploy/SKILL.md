@@ -108,6 +108,7 @@ On first boot the board may enter onboarding. Disconnect the agent from the
 monitor. The owner should open a private USB serial terminal and enter
 `set_wifi <SSID> <password>`, `set_tg_token <token>` and `set_api_key <key>` there.
 Use `restart` after provisioning. The local terminal may echo input.
+For browser setup, the owner can run `pair` privately. Never collect or share its output.
 After reboot, check the following indicators without sharing raw logs.
 ```
 I (xxx) mimi: MimiClaw - ESP32-S3 AI Agent
@@ -132,6 +133,7 @@ I (xxx) mimi: All services started!
 The owner can update settings privately over serial. Replace placeholders only on the local terminal.
 
 ```
+mimi> doctor                       # local diagnostics
 mimi> config_show                  # see current config
 mimi> set_wifi <SSID> <password>     # change WiFi
 mimi> set_tg_token <token>         # change Telegram token
