@@ -24,7 +24,11 @@ Use a dedicated board with its own SPIFFS image. The benchmark preset uses 128-b
 
 ## Running trials
 
-Run the commands below from the repository root. Generating the τ-bench schedule uses only the Python standard library. Live trials need the original τ-bench checkout at `59a200c` installed in the Python environment, its dependencies, `httpx`, `pyserial` and `GOOGLE_API_KEY`. Set `MIMI_PORT_A` to the serial device for board A. The host must be able to reach the board's WebSocket port.
+Run the commands below from the repository root. Generating the τ-bench schedule uses only the Python standard library. Live trials need the original τ-bench checkout at `59a200c` installed in the Python environment, its dependencies, `httpx`, `pyserial` and `GOOGLE_API_KEY`. Set `MIMI_PORT_A` to the serial device for board A. The host must be able to reach the board's WebSocket port. For device runs,
+use the serial `pair` command and set `MIMI_DEVICE_TOKEN` privately in the
+runner environment to the current boot's device token. After a reboot, obtain
+a fresh token and restart the runner. Use a trusted network, since the
+[WebSocket transport](../docs/ARCHITECTURE.md#websocket-protocol) is unencrypted.
 
 ```sh
 python3 experiments/tau-full/tau_run.py --make-schedule

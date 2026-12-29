@@ -1,5 +1,8 @@
 #include "ws_server.h"
 #include "activity.h"
+#include "onboard/device_pair.h"
+#include "esp_random.h"
+#include <stdio.h>
 #include "mimi_config.h"
 #include "bus/message_bus.h"
 
@@ -26,16 +29,6 @@ typedef struct {
 
 static ws_client_t s_clients[MIMI_WS_MAX_CLIENTS];
 
-static ws_client_t *find_client_by_fd(int fd)
-{
-    for (int i = 0; i < MIMI_WS_MAX_CLIENTS; i++) {
-        if (s_clients[i].active && s_clients[i].fd == fd) {
-            return &s_clients[i];
-        }
-    }
-    return NULL;
-}
-
 static ws_client_t *find_client_by_chat_id(const char *chat_id)
 {
     for (int i = 0; i < MIMI_WS_MAX_CLIENTS; i++) {
@@ -51,7 +44,10 @@ static ws_client_t *add_client(int fd)
     for (int i = 0; i < MIMI_WS_MAX_CLIENTS; i++) {
         if (!s_clients[i].active) {
             s_clients[i].fd = fd;
-            snprintf(s_clients[i].chat_id, sizeof(s_clients[i].chat_id), "ws_%d", fd);
+            uint32_t id[3];
+            esp_fill_random(id, sizeof(id));
+            snprintf(s_clients[i].chat_id, sizeof(s_clients[i].chat_id),
+                     "ws_%08x%08x%08x", (unsigned)id[0], (unsigned)id[1], (unsigned)id[2]);
             s_clients[i].active = true;
             ESP_LOGI(TAG, "Client connected: %s (fd=%d)", s_clients[i].chat_id, fd);
             return &s_clients[i];
@@ -59,17 +55,6 @@ static ws_client_t *add_client(int fd)
     }
     ESP_LOGW(TAG, "Max clients reached, rejecting fd=%d", fd);
     return NULL;
-}
-
-static void remove_client(int fd)
-{
-    for (int i = 0; i < MIMI_WS_MAX_CLIENTS; i++) {
-        if (s_clients[i].active && s_clients[i].fd == fd) {
-            ESP_LOGI(TAG, "Client disconnected: %s", s_clients[i].chat_id);
-            s_clients[i].active = false;
-            return;
-        }
-    }
 }
 
 /* ── tau-bench episode bridge ─────────────────────────────────────
@@ -130,14 +115,35 @@ bool ws_episode_wait_obs(char **content, bool *done, int timeout_ms)
     return false;
 }
 
+/* httpd owns the connection context and runs this even on abrupt disconnect.
+ * Only the HTTP task ever touches the client table. */
+static void release_client(void *ctx)
+{
+    ws_client_t *client = ctx;
+    if (s_episode_active && s_episode_fd == client->fd) {
+        s_episode_fd = -1;
+        s_episode_aborted = true;
+        ws_obs_t end = {.done = true};
+        if (s_obs_q) xQueueSend(s_obs_q, &end, 0);
+    }
+    memset(client, 0, sizeof(*client));
+}
+
 static esp_err_t ws_handler(httpd_req_t *req)
 {
+    int fd = httpd_req_to_sockfd(req);
     if (req->method == HTTP_GET) {
-        /* WebSocket handshake — register client */
-        int fd = httpd_req_to_sockfd(req);
-        add_client(fd);
+        /* Plain HTTP GET also matches this URI but has not passed the WS hook. */
+        if (httpd_ws_get_fd_info(req->handle, fd) != HTTPD_WS_CLIENT_WEBSOCKET)
+            return ESP_FAIL;
+        req->sess_ctx = add_client(fd);
+        if (!req->sess_ctx) return ESP_FAIL;
+        req->free_ctx = release_client;
         return ESP_OK;
     }
+
+    ws_client_t *client = req->sess_ctx;
+    if (!client || !client->active || client->fd != fd) return ESP_FAIL;
 
     /* Receive WebSocket frame */
     httpd_ws_frame_t ws_pkt = {0};
@@ -158,9 +164,6 @@ static esp_err_t ws_handler(httpd_req_t *req)
         return ret;
     }
 
-    int fd = httpd_req_to_sockfd(req);
-    ws_client_t *client = find_client_by_fd(fd);
-
     /* Parse JSON message */
     cJSON *root = cJSON_Parse((char *)ws_pkt.payload);
     free(ws_pkt.payload);
@@ -176,18 +179,13 @@ static esp_err_t ws_handler(httpd_req_t *req)
 
     /* tau-bench: episode_start — arm episode mode and inject the first user turn */
     if (MIMI_BENCHMARK_ENABLED && strcmp(tstr, "episode_start") == 0) {
-        if (!client || s_episode_active) {
+        if (s_episode_active) {
             cJSON_Delete(root);
             return ESP_ERR_INVALID_STATE;
         }
         cJSON *wiki = cJSON_GetObjectItem(root, "system");
         cJSON *user = cJSON_GetObjectItem(root, "user");
-        const char *cid = client ? client->chat_id : "tau";
-        cJSON *jcid = cJSON_GetObjectItem(root, "chat_id");
-        if (jcid && cJSON_IsString(jcid)) {
-            cid = jcid->valuestring;
-            if (client) strncpy(client->chat_id, cid, sizeof(client->chat_id) - 1);
-        }
+        const char *cid = client->chat_id;
         free(s_episode_wiki);
         s_episode_wiki = (wiki && cJSON_IsString(wiki)) ? strdup(wiki->valuestring) : strdup("");
         free(s_episode_tools);
@@ -260,18 +258,8 @@ static esp_err_t ws_handler(httpd_req_t *req)
     if (type && cJSON_IsString(type) && strcmp(type->valuestring, "message") == 0
         && content && cJSON_IsString(content)) {
 
-        /* Determine chat_id */
-        const char *chat_id = client ? client->chat_id : "ws_unknown";
-        cJSON *cid = cJSON_GetObjectItem(root, "chat_id");
-        if (cid && cJSON_IsString(cid)) {
-            chat_id = cid->valuestring;
-            /* Update client's chat_id if provided */
-            if (client) {
-                strncpy(client->chat_id, chat_id, sizeof(client->chat_id) - 1);
-            }
-        }
-
-        ESP_LOGI(TAG, "WS message from %s: %.40s...", chat_id, content->valuestring);
+        /* Inbound chat_id is never a routing credential. */
+        const char *chat_id = client->chat_id;
 
         /* Push to inbound bus */
         mimi_msg_t msg = {0};
@@ -321,27 +309,30 @@ esp_err_t ws_server_start(void)
         .method = HTTP_GET,
         .handler = ws_handler,
         .is_websocket = true,
+#ifdef CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT
+        .ws_pre_handshake_cb = device_pair_authorize,
+#endif
     };
-    httpd_register_uri_handler(s_server, &ws_uri);
+#ifdef CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT
+    ret = httpd_register_uri_handler(s_server, &ws_uri);
+    if (ret != ESP_OK) return ret;
+    ESP_LOGI(TAG, "WebSocket server started on port %d", MIMI_WS_PORT);
+#else
+    (void)ws_uri;
+    ESP_LOGE(TAG, "WebSocket disabled: enable CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT");
+#endif
 
 #if !MIMI_BENCHMARK_ENABLED
     if (activity_register(s_server) != ESP_OK) {
         ESP_LOGW(TAG, "Live activity unavailable");
     }
 #endif
-    ESP_LOGI(TAG, "WebSocket server started on port %d", MIMI_WS_PORT);
     return ESP_OK;
 }
 
 esp_err_t ws_server_send(const char *chat_id, const char *text)
 {
     if (!s_server) return ESP_ERR_INVALID_STATE;
-
-    ws_client_t *client = find_client_by_chat_id(chat_id);
-    if (!client) {
-        ESP_LOGW(TAG, "No WS client with chat_id=%s", chat_id);
-        return ESP_ERR_NOT_FOUND;
-    }
 
     /* Build response JSON */
     cJSON *resp = cJSON_CreateObject();
@@ -352,42 +343,53 @@ esp_err_t ws_server_send(const char *chat_id, const char *text)
     char *json_str = cJSON_PrintUnformatted(resp);
     cJSON_Delete(resp);
 
-    if (!json_str) return ESP_ERR_NO_MEM;
-
-    httpd_ws_frame_t ws_pkt = {
-        .type = HTTPD_WS_TYPE_TEXT,
-        .payload = (uint8_t *)json_str,
-        .len = strlen(json_str),
-    };
-
-    esp_err_t ret = httpd_ws_send_frame_async(s_server, client->fd, &ws_pkt);
-    free(json_str);
-
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to send to %s: %s", chat_id, esp_err_to_name(ret));
-        remove_client(client->fd);
-    }
-
-    return ret;
+    return ws_send_raw(chat_id, json_str);
 }
 
-/* Send a pre-built JSON string to the client with the given chat_id.
- * Takes ownership of json_str (frees it). */
+typedef struct {
+    char chat_id[sizeof(s_clients[0].chat_id)];
+    char *json;
+} ws_reply_t;
+
+/* Resolve the connection on the HTTP task, immediately before sending.
+ * A newly connected client can reuse a socket descriptor but not its ID. */
+static void send_reply(void *arg)
+{
+    ws_reply_t *reply = arg;
+    ws_client_t *client = find_client_by_chat_id(reply->chat_id);
+    if (client && httpd_ws_get_fd_info(s_server, client->fd) == HTTPD_WS_CLIENT_WEBSOCKET) {
+        httpd_ws_frame_t frame = {
+            .type = HTTPD_WS_TYPE_TEXT,
+            .payload = (uint8_t *)reply->json,
+            .len = strlen(reply->json),
+        };
+        if (httpd_ws_send_frame_async(s_server, client->fd, &frame) != ESP_OK) {
+            ESP_LOGW(TAG, "WebSocket send failed");
+        }
+    }
+    free(reply->json);
+    free(reply);
+}
+
+/* Transfer the payload to the HTTP task only if queueing succeeds. */
 static esp_err_t ws_send_raw(const char *chat_id, char *json_str)
 {
     if (!json_str) return ESP_ERR_NO_MEM;
     if (!s_server) { free(json_str); return ESP_ERR_INVALID_STATE; }
-    ws_client_t *client = find_client_by_chat_id(chat_id);
-    if (!client) { free(json_str); return ESP_ERR_NOT_FOUND; }
-    httpd_ws_frame_t ws_pkt = {
-        .type = HTTPD_WS_TYPE_TEXT,
-        .payload = (uint8_t *)json_str,
-        .len = strlen(json_str),
-    };
-    esp_err_t ret = httpd_ws_send_frame_async(s_server, client->fd, &ws_pkt);
-    free(json_str);
-    if (ret != ESP_OK) remove_client(client->fd);
-    return ret;
+    if (!chat_id || strlen(chat_id) >= sizeof(s_clients[0].chat_id)) {
+        free(json_str);
+        return ESP_ERR_INVALID_ARG;
+    }
+    ws_reply_t *reply = malloc(sizeof(*reply));
+    if (!reply) { free(json_str); return ESP_ERR_NO_MEM; }
+    strcpy(reply->chat_id, chat_id);
+    reply->json = json_str;
+    esp_err_t err = httpd_queue_work(s_server, send_reply, reply);
+    if (err != ESP_OK) {
+        free(json_str);
+        free(reply);
+    }
+    return err;
 }
 
 esp_err_t ws_server_stop(void)
