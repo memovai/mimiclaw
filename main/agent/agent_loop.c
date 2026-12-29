@@ -428,6 +428,7 @@ static void agent_loop_task(void *arg)
         bool any_tool_ran = false;
         unsigned writes_at_start = tool_registry_output_writes();
         bool sent_working_status = false;
+        model_result_t failure = MODEL_EMPTY;
 
         while (iteration < MIMI_AGENT_MAX_TOOL_ITER &&
                (!MIMI_BENCHMARK_ENABLED || experiment_api_calls < 24)) {
@@ -467,7 +468,8 @@ static void agent_loop_task(void *arg)
                encountered an error"; the same request re-sent would have
                succeeded. Retry the call, not the turn. */
             for (int http_retry = 0;
-                 err != ESP_OK && http_retry < MIMI_AGENT_MAX_HTTP_RETRY &&
+                 err != ESP_OK && (MIMI_BENCHMARK_ENABLED || model_can_retry(resp.result)) &&
+                 http_retry < MIMI_AGENT_MAX_HTTP_RETRY &&
                  (!MIMI_BENCHMARK_ENABLED || experiment_api_calls < 24);
                  http_retry++) {
                 ESP_LOGW(TAG, "LLM call failed (%s); retry %d/%d",
@@ -479,6 +481,7 @@ static void agent_loop_task(void *arg)
             }
 
             if (err != ESP_OK) {
+                failure = resp.result;
                 ESP_LOGE(TAG, "LLM call failed: %s", esp_err_to_name(err));
                 break;
             }
@@ -599,7 +602,7 @@ static void agent_loop_task(void *arg)
             mimi_msg_t out = {0};
             strncpy(out.channel, msg.channel, sizeof(out.channel) - 1);
             strncpy(out.chat_id, msg.chat_id, sizeof(out.chat_id) - 1);
-            out.content = strdup("Sorry, I encountered an error.");
+            out.content = strdup(MIMI_BENCHMARK_ENABLED ? "Sorry, I encountered an error." : model_hint(failure));
             if (out.content) {
                 if (message_bus_push_outbound(&out) != ESP_OK) {
                     ESP_LOGW(TAG, "Outbound queue full, drop error response");

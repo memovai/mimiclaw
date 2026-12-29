@@ -4,6 +4,7 @@
 #include "proxy/http_proxy.h"
 
 #include <string.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -913,10 +914,11 @@ static esp_err_t llm_chat_tools_impl(const char *system_prompt,
         return err;
     }
 
+    resp->http_status = status;
     llm_log_payload("LLM tools raw response", rb.data);
 
     if (status != 200) {
-        ESP_LOGE(TAG, "API error %d: %.500s", status, rb.data ? rb.data : "");
+        ESP_LOGE(TAG, "Model API returned HTTP %d", status);
         llm_stats_log(t_entry, t_start, t_end_http, &rb, up_bytes, down_bytes, status, &usage);
         resp_buf_free(&rb);
         return ESP_FAIL;
@@ -1144,6 +1146,10 @@ esp_err_t llm_set_provider(const char *provider)
     return ESP_OK;
 }
 
+static _Atomic int last_result;
+model_result_t llm_last_result(void) { return atomic_load(&last_result); }
+bool llm_key_configured(void) { return s_api_key[0] != 0; }
+
 esp_err_t llm_chat_tools(const char *system_prompt,
                          cJSON *messages,
                          const char *tools_json,
@@ -1151,5 +1157,9 @@ esp_err_t llm_chat_tools(const char *system_prompt,
 {
  resource_begin("llm_json_tls_response");
  esp_err_t e=llm_chat_tools_impl(system_prompt,messages,tools_json,resp);
- resource_end(e);return e;
+ resource_end(e);
+ resp->result = model_classify(e, resp->http_status);
+ if (e == ESP_OK && !resp->call_count && !resp->text_len) resp->result = MODEL_EMPTY;
+ atomic_store(&last_result, resp->result);
+ return e;
 }

@@ -1601,6 +1601,29 @@ static int cmd_chat_reset(int argc, char **argv)
     return 0;
 }
 
+/* Local observations only. No requests, prompts, IDs or credentials. */
+static int cmd_doctor(int argc, char **argv)
+{
+    size_t total = 0, used = 0;
+    printf("WiFi: %s\n", wifi_manager_is_connected() ? "connected" :
+           wifi_manager_has_credentials() ? "disconnected" : "not configured");
+    printf("Clock: %s\n", time(NULL) >= 1704067200 ? "date plausible" : "not set");
+    printf("Model key: %s. %s\n", llm_key_configured() ? "present" : "missing",
+           model_hint(llm_last_result()));
+    int64_t owner = telegram_owner_get();
+    printf("Telegram input: %s\n", owner < 0 ? "blocked" : owner ? "owner only" : "unrestricted");
+    if (esp_spiffs_info(NULL, &total, &used) == ESP_OK && total >= used)
+        printf("SPIFFS: %zu / %zu bytes free\n", total - used, total);
+    else puts("SPIFFS unavailable");
+    printf("Free internal RAM: %zu bytes, PSRAM: %zu bytes\n",
+           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+           heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    unsigned runs;
+    const char *state = offline_skill_status(&runs);
+    printf("Local automation: %s, completed=%u\n", state, runs);
+    return 0;
+}
+
 esp_err_t serial_cli_init(void)
 {
     esp_console_repl_t *repl = NULL;
@@ -2180,6 +2203,11 @@ esp_err_t serial_cli_init(void)
 
     /* Start REPL */
     if (!MIMI_BENCHMARK_ENABLED) ESP_ERROR_CHECK(offline_skill_register());
+    const esp_console_cmd_t doctor = {
+        .command = "doctor", .help = "Local device and last model diagnostics",
+        .func = cmd_doctor,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&doctor));
     experiment_register_cli();
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
     ESP_LOGI(TAG, "Serial CLI started");
