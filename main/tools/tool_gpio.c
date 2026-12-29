@@ -29,19 +29,20 @@ esp_err_t tool_gpio_write_execute(const char *input_json, char *output, size_t o
     cJSON *pin_obj = cJSON_GetObjectItem(root, "pin");
     cJSON *state_obj = cJSON_GetObjectItem(root, "state");
 
-    if (!cJSON_IsNumber(pin_obj)) {
+    if (!cJSON_IsNumber(pin_obj) || pin_obj->valuedouble != pin_obj->valueint) {
         snprintf(output, output_size, "Error: 'pin' required (integer)");
         cJSON_Delete(root);
         return ESP_ERR_INVALID_ARG;
     }
-    if (!cJSON_IsNumber(state_obj)) {
+    if (!cJSON_IsNumber(state_obj) ||
+        (state_obj->valuedouble != 0 && state_obj->valuedouble != 1)) {
         snprintf(output, output_size, "Error: 'state' required (0 or 1)");
         cJSON_Delete(root);
         return ESP_ERR_INVALID_ARG;
     }
 
-    int pin = (int)pin_obj->valuedouble;
-    int state = (int)state_obj->valuedouble;
+    int pin = pin_obj->valueint;
+    int state = state_obj->valueint;
 
     if (!gpio_policy_pin_is_allowed(pin)) {
         if (gpio_policy_pin_forbidden_hint(pin, output, output_size)) {
@@ -81,13 +82,13 @@ esp_err_t tool_gpio_read_execute(const char *input_json, char *output, size_t ou
     }
 
     cJSON *pin_obj = cJSON_GetObjectItem(root, "pin");
-    if (!cJSON_IsNumber(pin_obj)) {
+    if (!cJSON_IsNumber(pin_obj) || pin_obj->valuedouble != pin_obj->valueint) {
         snprintf(output, output_size, "Error: 'pin' required (integer)");
         cJSON_Delete(root);
         return ESP_ERR_INVALID_ARG;
     }
 
-    int pin = (int)pin_obj->valuedouble;
+    int pin = pin_obj->valueint;
 
     if (!gpio_policy_pin_is_allowed(pin)) {
         if (gpio_policy_pin_forbidden_hint(pin, output, output_size)) {
@@ -104,8 +105,13 @@ esp_err_t tool_gpio_read_execute(const char *input_json, char *output, size_t ou
         return ESP_ERR_INVALID_ARG;
     }
 
-    /* Enable input path, then read level */
-    gpio_set_direction(pin, GPIO_MODE_INPUT);
+    /* Selecting input-only mode disables an existing output driver. */
+    esp_err_t err = gpio_input_enable(pin);
+    if (err != ESP_OK) {
+        snprintf(output, output_size, "Error: failed to enable input on pin %d", pin);
+        cJSON_Delete(root);
+        return err;
+    }
     int level = gpio_get_level(pin);
 
     snprintf(output, output_size, "Pin %d = %s", pin, level ? "HIGH" : "LOW");
@@ -119,69 +125,26 @@ esp_err_t tool_gpio_read_all_execute(const char *input_json, char *output, size_
 {
     (void)input_json;
 
-    char *cursor = output;
-    size_t remaining = output_size;
-    int written;
+    if (!output || !output_size) return ESP_ERR_INVALID_ARG;
+    size_t off = 0;
     int count = 0;
-
-    written = snprintf(cursor, remaining, "GPIO states: ");
-    if (written < 0 || (size_t)written >= remaining) {
-        output[0] = '\0';
-        return ESP_FAIL;
-    }
-    cursor += (size_t)written;
-    remaining -= (size_t)written;
-
-    if (MIMI_GPIO_ALLOWED_CSV[0] != '\0') {
-        /* Iterate over explicit allowlist */
-        const char *csv_cursor = MIMI_GPIO_ALLOWED_CSV;
-        while (*csv_cursor != '\0') {
-            char *endptr = NULL;
-            long value;
-
-            while (*csv_cursor == ' ' || *csv_cursor == '\t' || *csv_cursor == ',') {
-                csv_cursor++;
-            }
-            if (*csv_cursor == '\0') break;
-
-            value = strtol(csv_cursor, &endptr, 10);
-            if (endptr == csv_cursor) {
-                while (*csv_cursor != '\0' && *csv_cursor != ',') csv_cursor++;
-                continue;
-            }
-            if (!gpio_policy_pin_is_allowed((int)value)) {
-                csv_cursor = endptr;
-                continue;
-            }
-
-            gpio_set_direction((int)value, GPIO_MODE_INPUT);
-            int level = gpio_get_level((int)value);
-
-            written = snprintf(cursor, remaining, "%s%d=%s",
-                               count == 0 ? "" : ", ",
-                               (int)value, level ? "HIGH" : "LOW");
-            if (written < 0 || (size_t)written >= remaining) break;
-            cursor += (size_t)written;
-            remaining -= (size_t)written;
-            count++;
-            csv_cursor = endptr;
+    /* Let policy own range and allowlist handling for every target. */
+    for (int pin = 0; pin < GPIO_NUM_MAX; ++pin) {
+        if (!gpio_policy_pin_is_allowed(pin)) continue;
+        esp_err_t err = gpio_input_enable(pin);
+        if (err != ESP_OK) {
+            snprintf(output, output_size, "Error: failed to enable input on pin %d", pin);
+            return err;
         }
-    } else {
-        /* Iterate over default range */
-        for (int pin = MIMI_GPIO_MIN_PIN; pin <= MIMI_GPIO_MAX_PIN; pin++) {
-            if (!gpio_policy_pin_is_allowed(pin)) continue;
-
-            gpio_set_direction(pin, GPIO_MODE_INPUT);
-            int level = gpio_get_level(pin);
-
-            written = snprintf(cursor, remaining, "%s%d=%s",
-                               count == 0 ? "" : ", ",
-                               pin, level ? "HIGH" : "LOW");
-            if (written < 0 || (size_t)written >= remaining) break;
-            cursor += (size_t)written;
-            remaining -= (size_t)written;
-            count++;
+        int n = snprintf(output + off, output_size - off, "%s%d=%s",
+                         count ? ", " : "GPIO states: ", pin,
+                         gpio_get_level(pin) ? "HIGH" : "LOW");
+        if (n < 0 || (size_t)n >= output_size - off) {
+            output[0] = '\0';
+            return ESP_ERR_NO_MEM;
         }
+        off += (size_t)n;
+        ++count;
     }
 
     if (count == 0) {

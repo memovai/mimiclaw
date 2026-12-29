@@ -15,7 +15,9 @@ static const char *TAG = "lua_gpio";
  * in C — a script cannot widen it. */
 static int check_pin(lua_State *L, int arg_idx)
 {
-    int pin = (int)luaL_checkinteger(L, arg_idx);
+    lua_Integer raw = luaL_checkinteger(L, arg_idx);
+    if (raw < 0 || raw >= GPIO_NUM_MAX) return luaL_error(L, "gpio: invalid pin");
+    int pin = (int)raw;
     if (!gpio_policy_pin_is_allowed(pin)) {
         char hint[96] = "";
         if (!gpio_policy_pin_forbidden_hint(pin, hint, sizeof(hint))) {
@@ -29,7 +31,8 @@ static int check_pin(lua_State *L, int arg_idx)
 static int g_write(lua_State *L)
 {
     int pin = check_pin(L, 1);
-    int level = (int)luaL_checkinteger(L, 2);
+    lua_Integer level = luaL_checkinteger(L, 2);
+    if (level != 0 && level != 1) return luaL_error(L, "gpio: expected 0 or 1");
 
     if (gpio_set_direction(pin, GPIO_MODE_INPUT_OUTPUT) != ESP_OK ||
         gpio_set_level(pin, level ? 1 : 0) != ESP_OK) {
@@ -42,7 +45,9 @@ static int g_write(lua_State *L)
 static int g_read(lua_State *L)
 {
     int pin = check_pin(L, 1);
-    gpio_set_direction(pin, GPIO_MODE_INPUT);
+    if (gpio_input_enable(pin) != ESP_OK) {
+        return luaL_error(L, "gpio: failed to enable input on pin %d", pin);
+    }
     lua_pushinteger(L, gpio_get_level(pin));
     return 1;
 }
