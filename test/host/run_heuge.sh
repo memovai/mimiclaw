@@ -15,3 +15,4 @@ return tonumber(input, 16) * 2, 0
 LUA
 bash heuge/build.sh "$out" "$out/models"
 PYTHONPATH=experiments/heuge python3 test/host/test_heuge.py "$out/host"
+PYTHONPATH=experiments/heuge python3 test/host/test_gateway.py "$out/host"

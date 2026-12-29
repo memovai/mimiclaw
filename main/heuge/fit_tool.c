@@ -4,17 +4,28 @@
 #include <stdio.h>
 #include <string.h>
 
+// Both tools take exactly two scalar fields. Reject nesting before parsing
+// so model input cannot produce deep recursion on the device stack.
+static cJSON *model_args(const char *input)
+{
+    const char *start = strchr(input, '{');
+    if (!start || strlen(input) > 2304 || strpbrk(start + 1, "[{") ||
+        strchr(input, '[') || strstr(input, "\\u0000")) return NULL;
+    cJSON *root = cJSON_ParseWithOpts(input, NULL, true);
+    if (cJSON_IsObject(root) && cJSON_GetArraySize(root) == 2) return root;
+    cJSON_Delete(root);
+    return NULL;
+}
+
 static esp_err_t fit_tool(const char *input, char *output, size_t size)
 {
     if (!input || !output || !size) return ESP_ERR_INVALID_ARG;
-    cJSON *root = strlen(input) <= 2304 && !strstr(input, "\\u0000") ?
-        cJSON_ParseWithOpts(input, NULL, true) : NULL;
+    cJSON *root = model_args(input);
     const cJSON *train = cJSON_GetObjectItemCaseSensitive(root, "train");
     const cJSON *valid = cJSON_GetObjectItemCaseSensitive(root, "valid");
     heuge_fit_t fit;
     int status = 0;
-    if (cJSON_IsObject(root) && cJSON_GetArraySize(root) == 2 &&
-        cJSON_IsString(train) && cJSON_IsString(valid))
+    if (cJSON_IsString(train) && cJSON_IsString(valid))
         status = heuge_fit(train->valuestring, valid->valuestring, &fit);
     cJSON_Delete(root);
     if (status != 1) {
@@ -36,4 +47,35 @@ const mimi_tool_t heuge_fit_tool = {
         "\"train\":{\"type\":\"string\"},\"valid\":{\"type\":\"string\"}},"
         "\"required\":[\"train\",\"valid\"],\"additionalProperties\":false}",
     .execute = fit_tool,
+};
+
+static esp_err_t run_tool(const char *input, char *output, size_t size)
+{
+    if (!input || !output || !size) return ESP_ERR_INVALID_ARG;
+    cJSON *root = model_args(input);
+    const cJSON *model = cJSON_GetObjectItemCaseSensitive(root, "model");
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "input");
+    double value, margin;
+    if (!cJSON_IsString(model) || !cJSON_IsString(data) ||
+        heuge_predict(model->valuestring, data->valuestring, &value, &margin)) {
+        cJSON_Delete(root);
+        snprintf(output, size, "{\"error\":\"invalid_model_or_input\"}");
+        return ESP_ERR_INVALID_ARG;
+    }
+    // heuge_predict only admits registered model names and finite results.
+    int n = snprintf(output, size, "{\"model\":\"%s\",\"value\":%.17g,\"margin\":%.9g}",
+                     model->valuestring, value, margin);
+    cJSON_Delete(root);
+    return n >= 0 && (size_t)n < size ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+const mimi_tool_t heuge_run_tool = {
+    .name = "heuge_run",
+    .description = "Run a bundled Heuge model offline. For threshold concatenate four hex "
+        "digits from heuge_fit params and two hex digits for the reading. For mnist use "
+        "784 row-major hex grayscale pixels. Never invent samples. Margin is not a probability.",
+    .input_schema_json = "{\"type\":\"object\",\"properties\":{"
+        "\"model\":{\"type\":\"string\"},\"input\":{\"type\":\"string\"}},"
+        "\"required\":[\"model\",\"input\"],\"additionalProperties\":false}",
+    .execute = run_tool,
 };

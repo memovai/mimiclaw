@@ -4,6 +4,7 @@ idf_component_register(
         "heuge/heuge.c"
         "heuge/build.c"
         "heuge/fit_tool.c"
+        "heuge/http.c"
         "heuge/adapter.c"
         "bus/message_bus.c"
         "wifi/wifi_manager.c"

@@ -72,3 +72,7 @@ fit a uint8 threshold from supplied training and validation labels. This
 tool returns parameters and validation counts. It never activates hardware.
 Data included in chat or tool results may be sent to the selected model.
 For private data use the [local Heuge harness](../heuge/README.md) directly.
+
+The companion tool `heuge_run` performs local inference with bundled models.
+See [Heuge gateway and direct device API](HEUGE_GATEWAY.md) for using both
+tools through native providers, Codex, Claude Code, Ollama or offline HTTP.

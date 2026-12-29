@@ -28,3 +28,7 @@ split. Never invent labels or silently reuse training data for validation.
     return {params=params, correct=correct, total=total, value=value, margin=gap}
 
 Parameters are returned to the caller. Fitting does not install a model.
+
+On standard firmware, prefer the direct tools heuge_fit and heuge_run
+when available. Pass the returned params concatenated with a two-digit
+reading as the threshold input. Do not invent labels or readings.

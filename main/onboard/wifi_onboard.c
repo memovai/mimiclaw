@@ -1,5 +1,6 @@
 #include "wifi_onboard.h"
 #include "device_pair.h"
+#include "heuge/http.h"
 #include "onboard_html.h"
 #include "mimi_config.h"
 #include "wifi/wifi_manager.h"
@@ -323,6 +324,9 @@ static httpd_handle_t start_http_server(bool captive)
         .uri = "/save", .method = HTTP_POST, .handler = http_post_save,
     };
     httpd_register_uri_handler(s_server, &uri_save);
+
+    if (!captive && !MIMI_BENCHMARK_ENABLED && heuge_http_register(s_server) != ESP_OK)
+        ESP_LOGW(TAG, "Cannot register all Heuge endpoints");
 
     if (captive) {
         /* Captive portal detection endpoints */

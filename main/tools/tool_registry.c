@@ -38,7 +38,8 @@ static mimi_tool_t s_tools[MAX_TOOLS];
 static _Atomic bool s_lua_enabled = true;
 static bool is_lua_tool(const mimi_tool_t *t)
 {
-    return strncmp(t->name, "lua_", 4) == 0 || !strcmp(t->name, "heuge_fit");
+    return strncmp(t->name, "lua_", 4) == 0 || !strcmp(t->name, "heuge_fit") ||
+           !strcmp(t->name, "heuge_run");
 }
 void tool_registry_set_lua_enabled(bool on)
 {
@@ -496,7 +497,10 @@ esp_err_t tool_registry_init(void)
         .execute = tool_lua_run_execute,
     };
     register_tool(&lr);
-    if (!MIMI_BENCHMARK_ENABLED) register_tool(&heuge_fit_tool);
+    if (!MIMI_BENCHMARK_ENABLED) {
+        register_tool(&heuge_fit_tool);
+        register_tool(&heuge_run_tool);
+    }
 
     build_tools_json();
 

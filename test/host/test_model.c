@@ -104,8 +104,53 @@ static int nvs_erase_key(int h, const char *key) {
 }
 #include "llm/llm_proxy.c"
 #include "onboard/config_fields.c"
+#include "heuge_http_fixture.h"
+
+static void simulate_prediction(cJSON *messages, bool anthropic)
+{
+    llm_response_t response;
+    char schema[1024];
+    const char *saved = reply;
+    int n = snprintf(schema,sizeof(schema),
+        "[{\"name\":\"%s\",\"description\":\"%s\",\"input_schema\":%s}]",
+        heuge_fit_tool.name,heuge_fit_tool.description,heuge_fit_tool.input_schema_json);
+    assert(n>0 && n<(int)sizeof(schema));
+    reply = anthropic ?
+        "{\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\","
+        "\"name\":\"heuge_fit\",\"input\":{\"train\":\"0000ff01\",\"valid\":\"1200ee01\"}}]}" :
+        "{\"choices\":[{\"finish_reason\":\"tool_calls\",\"message\":{\"tool_calls\":["
+        "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"heuge_fit\","
+        "\"arguments\":\"{\\\"train\\\":\\\"0000ff01\\\",\\\"valid\\\":\\\"1200ee01\\\"}\"}}]}}]}";
+    assert(llm_chat_tools("Fit on supplied splits",messages,schema,&response)==ESP_OK);
+    assert(strstr(post,"heuge_fit") && response.call_count==1);
+    assert(!strcmp(response.calls[0].name,heuge_fit_tool.name));
+    char fit[128];
+    assert(heuge_fit_tool.execute(response.calls[0].input,fit,sizeof(fit))==ESP_OK);
+    assert(strstr(fit,"\"params\":\"8000\"") && strstr(fit,"\"correct\":2"));
+    llm_response_free(&response);
+    n = snprintf(schema,sizeof(schema),
+        "[{\"name\":\"%s\",\"description\":\"%s\",\"input_schema\":%s}]",
+        heuge_run_tool.name,heuge_run_tool.description,heuge_run_tool.input_schema_json);
+    assert(n>0 && n<(int)sizeof(schema));
+    reply = anthropic ?
+        "{\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c2\","
+        "\"name\":\"heuge_run\",\"input\":{\"model\":\"threshold\",\"input\":\"8000c8\"}}]}" :
+        "{\"choices\":[{\"finish_reason\":\"tool_calls\",\"message\":{\"tool_calls\":["
+        "{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"heuge_run\","
+        "\"arguments\":\"{\\\"model\\\":\\\"threshold\\\",\\\"input\\\":\\\"8000c8\\\"}\"}}]}}]}";
+    assert(llm_chat_tools("Use the supplied reading",messages,schema,&response)==ESP_OK);
+    assert(strstr(post,"heuge_run") && strstr(post,anthropic ? "input_schema" : "parameters"));
+    assert(response.call_count==1 && !strcmp(response.calls[0].name,heuge_run_tool.name));
+    char result[192];
+    assert(heuge_run_tool.execute(response.calls[0].input,result,sizeof(result))==ESP_OK);
+    assert(strstr(result,"\"value\":1,") && strstr(result,"\"margin\":72.5"));
+    printf("Simulated %s (%s) -> heuge_fit -> heuge_run -> %s\n",llm_provider_name(),llm_authority(),result);
+    llm_response_free(&response);
+    reply = saved;
+}
 
 int main(void) {
+    check_local_api();
     assert(llm_proxy_init()==ESP_OK);
 
     assert(llm_use("openai","gpt-6.3-astra",NULL)==ESP_OK);
@@ -142,6 +187,7 @@ int main(void) {
     assert(llm_chat_tools("",messages,NULL,&response)==ESP_OK);
     assert(strstr(post,"\"tool_call_id\":\"c1\"") && strstr(post,"8000"));
     assert(!strcmp(response.text,"Fitted"));
+    simulate_prediction(messages,false);
     llm_response_free(&response);
     cJSON_Delete(messages);
     messages = cJSON_CreateArray();
@@ -173,6 +219,7 @@ int main(void) {
     llm_response_free(&response);
     assert(!strcmp(mock_config.url,"https://gateway.local:8443/api/v1/chat/completions"));
     assert(!strcmp(auth,"Bearer gateway-fixture"));
+    simulate_prediction(messages,false);
     proxy_enabled=true;
     assert(llm_chat_tools("",messages,NULL,&response)==ESP_OK);
     assert(strstr(proxy_header,"POST /api/v1/chat/completions HTTP/1.1\r\nHost: gateway.local:8443\r\n"));
@@ -185,6 +232,7 @@ int main(void) {
     assert(llm_set_api_key("google-test")==ESP_OK);
     assert(llm_chat_tools("",messages,NULL,&response)==ESP_OK);
     assert(!strcmp(mock_config.url,MIMI_GEMINI_API_URL));
+    simulate_prediction(messages,false);
     llm_response_free(&response);
     assert(llm_use("anthropic","claude-fixture",NULL)==ESP_OK);
     assert(!llm_key_configured());
@@ -193,6 +241,7 @@ int main(void) {
     assert(llm_chat_tools("",messages,NULL,&response)==ESP_OK);
     assert(!strcmp(mock_config.url,MIMI_LLM_API_URL) && !strcmp(auth,"anthropic-test"));
     assert(!strcmp(response.text,"ok") && strstr(post,"\"max_tokens\""));
+    simulate_prediction(messages,true);
     llm_response_free(&response);
     mock_status=401;
     assert(llm_chat_tools("",messages,NULL,&response)==ESP_FAIL);
@@ -221,6 +270,9 @@ int main(void) {
     assert(llm_set_openai_url("https://relay.local")==ESP_OK && !llm_key_configured());
     assert(!strcmp(llm_api_url(),"https://relay.local/v1/chat/completions"));
     assert(heuge_fit_tool.execute("{}",result,sizeof(result))==ESP_ERR_INVALID_ARG);
+    assert(heuge_run_tool.execute("{\"model\":\"threshold\",\"input\":\"00\"}",result,sizeof(result))==ESP_ERR_INVALID_ARG);
+    assert(heuge_run_tool.execute("{\"model\":\"missing\",\"input\":\"8000c8\"}",result,sizeof(result))==ESP_ERR_INVALID_ARG);
+    assert(heuge_run_tool.execute("{\"model\":\"threshold\",\"input\":\"8000c8\\u0000a\"}",result,sizeof(result))==ESP_ERR_INVALID_ARG);
     puts("Provider switching, endpoint/key isolation, proxy routing and error handling: PASS");
     return 0;
 }

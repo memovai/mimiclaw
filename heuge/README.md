@@ -192,3 +192,6 @@ heap measurements are from an arm64 macOS host. USB hardware measurements
 and accuracy on freehand drawings remain unverified.
 
 See the [autonomous model building proposal](../docs/design/heuge-build.md) for the host parameter search experiment and planned deployment protocol.
+
+The [Heuge HTTP and chat guide](../docs/HEUGE_GATEWAY.md) covers direct
+board inference, the optional desktop bridge and a live Codex example.

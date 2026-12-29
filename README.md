@@ -257,6 +257,8 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 [Heuge](heuge/README.md) runs offline models from Lua skills and the serial harness. Try its MNIST drawing pad locally with `bash heuge/build.sh` followed by `python3 heuge/models/mnist/demo.py`.
 
+[Heuge API and local gateway](docs/HEUGE_GATEWAY.md) covers offline board HTTP, native model tools and optional Codex, Claude Code and Ollama adapters.
+
 Use a private USB console to run `doctor` for local diagnostics or `pair` for the setup Wi-Fi password and device token. Both credentials change on reboot. Use [settings and WebSocket](docs/WIFI_ONBOARDING_AP.md) only on trusted networks because traffic is unencrypted.
 
 - Visit `http://BOARD_IP:18789/live` for [live activity](docs/LIVE_ACTIVITY.md). The read-only page exposes usage counts without authentication. Use a trusted network.
