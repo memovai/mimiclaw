@@ -1,6 +1,8 @@
 idf_component_register(
     SRCS
         "mimi.c"
+        "heuge/heuge.c"
+        "heuge/adapter.c"
         "bus/message_bus.c"
         "wifi/wifi_manager.c"
         "channels/telegram/telegram_bot.c"
@@ -52,3 +54,13 @@ else()
     target_sources(${COMPONENT_LIB} PRIVATE "gateway/activity.c")
     target_add_binary_data(${COMPONENT_LIB} "gateway/activity.html" TEXT)
 endif()
+
+set(heuge_root "${CMAKE_CURRENT_LIST_DIR}/../heuge")
+file(GLOB heuge_sources CONFIGURE_DEPENDS "${heuge_root}/models/*/manifest.json"
+     "${heuge_root}/models/*/model.lua")
+set(heuge_header "${CMAKE_CURRENT_BINARY_DIR}/heuge_models.inc")
+add_custom_command(OUTPUT "${heuge_header}"
+    COMMAND "${PYTHON}" "${heuge_root}/pack.py" "${heuge_root}/models" "${heuge_header}"
+    DEPENDS "${heuge_root}/pack.py" ${heuge_sources} VERBATIM)
+target_sources(${COMPONENT_LIB} PRIVATE "${heuge_header}")
+target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

@@ -268,6 +268,8 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 ## 在设备上体验
 
+[Heuge 离线模型系统](heuge/README.md)让 Lua 技能和串口 harness 共用板端模型。第一个示例是 MNIST 手写数字识别。运行 `bash heuge/build.sh` 和 `python3 heuge/models/mnist/demo.py` 即可在电脑上试画。
+
 - 在可信局域网中打开 `http://设备IP:18789/live`，查看[实时面板](docs/LIVE_ACTIVITY.md)。面板只读，无需登录，局域网内可见使用统计。
 - 通过串口[定时运行一个本地 Lua 技能](docs/OFFLINE_SKILLS.md)。运行时无需联网或调用模型。`offline start` 仅本次启动有效，`offline save` 可在重启校验通过后恢复。
 - 用 `skill_version` [保存或恢复 Lua 脚本检查点](docs/SKILL_VERSION.md)。回滚前执行 `offline stop` 并确认 `saved=none`。

@@ -1,5 +1,6 @@
 #include "experiment_probe.h"
 #include "serial_cli.h"
+#include "heuge/heuge.h"
 #include "offline_skill.h"
 #include "mimi_config.h"
 #include "memory/mem_level.h"
@@ -2175,6 +2176,7 @@ esp_err_t serial_cli_init(void)
     };
     esp_console_cmd_register(&restart_cmd);
 
+    heuge_register();
     /* Start REPL */
     if (!MIMI_BENCHMARK_ENABLED) ESP_ERROR_CHECK(offline_skill_register());
     experiment_register_cli();

@@ -1,0 +1,131 @@
+# Heuge
+
+Heuge is MimiClaw's offline model runtime. Each model is a reviewed Lua program
+and a versioned manifest. Firmware and the host harness compile the same model
+sources and run the same C entry point with the repository's Lua 5.4.8.
+MNIST is the first example. Training, drawing and dataset scoring live under
+[models/mnist](models/mnist) and are optional.
+
+## Run locally
+
+From the repository root, use Python 3.10+, Bash and a C compiler. The host
+runner and drawing pad use the Python standard library. No account, hardware,
+dataset download or Python ML package is needed for inference.
+
+```sh
+bash heuge/build.sh
+echo '{"op":"list"}' | python3 experiments/heuge/harness.py
+python3 heuge/models/mnist/demo.py
+```
+
+Open [the drawing pad](http://127.0.0.1:8765/) and draw one digit.
+The browser crops the ink, scales the longer side to 20 pixels and centers
+the result by intensity. It sends a compact 28×28 image to the loopback
+server, which calls the harness. Click clear between digits. Stop with Ctrl+C.
+
+## Use MimiClaw
+
+Build and flash the complete standard or benchmark firmware. On the serial
+console run `lua_tools on` if Lua is disabled, then `heuge list`.
+Close the monitor before connecting the harness. Install pyserial in your
+Python environment. Replace PORT with the board's serial device.
+
+```sh
+python3 heuge/models/mnist/demo.py --port PORT
+echo '{"op":"list"}' | python3 experiments/heuge/harness.py --port PORT
+```
+
+The harness uses the project's `mimi_serial.Device` for USB and accepts one
+JSON object per line. Use one client and one outstanding request at a time.
+An optional `id` is echoed by the JSONL adapter. A raw console response has
+the prefix `HEUGE `. The data format is identical on both backends.
+
+| JSONL request | Console command |
+|---|---|
+| `{"op":"list"}` | `heuge list` |
+| `{"op":"run","model":"NAME","input":"HEX"}` | `heuge run NAME HEX` |
+
+A successful run returns `model`, `version`, `value`, `margin`, `elapsed_us`
+and `peak_lua_bytes`. Time includes VM setup, source compilation, inference
+and teardown. It excludes the transport. Peak memory counts allocations
+requested by the Lua state only. Failures return `error` instead of a prediction.
+A transport timeout stops the stream to avoid attributing a stale result to
+another input.
+
+Use the same model from an existing Lua skill, including a local offline job
+that constructs its own input.
+
+```lua
+local digit, gap = heuge.run("mnist", args.pixels)
+return {digit = digit, margin = gap}
+```
+
+Offline jobs receive empty args. The snippet expects a caller to supply pixels.
+The serial and local skill paths require no Wi-Fi or LLM. Data supplied via
+chat may still go to the configured provider. A failed Lua call raises an error.
+The firmware Lua switch gates both entry points.
+
+## Add a model
+
+1. Add `heuge/models/<name>/manifest.json`. Use lowercase identifiers, a
+   positive version and a fixed input size of 1–1024 bytes.
+2. Add `model.lua` in that directory. Read the global `input` as two hex
+   characters per byte. Return a finite numeric prediction and a finite,
+   nonnegative score gap. Return zero for the gap if it has no meaning.
+3. Bump the version whenever behavior changes. Rebuild the host or firmware
+   to update the compiled registry. Run `bash test/host/run_heuge.sh` and
+   add a model-specific evaluation before shipping.
+
+A test-only scalar example takes a single byte. The regression suite also
+exercises model discovery, malformed input, isolation and failure recovery.
+
+```json
+{"version":1,"input_bytes":1,"encoding":"uint8","output":"scalar"}
+```
+
+```lua
+return tonumber(input, 16) * 2, 0
+```
+
+The packer supports up to 16 models and 32 KiB of Lua source each. Each call
+gets a fresh VM with a 128 KiB allocation cap and a 500,000-instruction hook.
+It has restricted base, math and string functions and no tool bridge, GPIO,
+filesystem, imports or network access. Only trusted, build-time models are
+supported. The instruction hook cannot bound time inside C library calls.
+There is no remote model upload or on-device training. Recheck saved offline
+jobs after firmware upgrades because their script digest does not pin the
+firmware's models.
+
+## Reproduce the MNIST measurement
+
+Download the canonical Keras MNIST archive outside the source tree. Install
+NumPy for evaluation and SciPy only for retraining. The evaluator verifies
+the archive digest. The checked-in model was fitted using NumPy 2.6.0 and
+SciPy 1.18.1 on the 60,000 training images. Retraining rewrites the parameter
+block in model.lua. Numerical libraries may produce different weights.
+
+```sh
+mkdir -p build
+curl -fL https://storage.googleapis.com/tensorflow/tf-keras-datasets/mnist.npz -o build/mnist.npz
+# Optional retraining before building the runner
+# python3 heuge/models/mnist/train.py build/mnist.npz
+bash heuge/build.sh
+python3 heuge/models/mnist/evaluate.py build/mnist.npz
+# For a short USB smoke test
+# python3 heuge/models/mnist/evaluate.py build/mnist.npz --port PORT --limit 20
+```
+
+MNIST v1 consumes 392 bytes as 784 grayscale nibbles in row-major order.
+Use bright ink on black and take the high nibble of each 8-bit pixel.
+The model computes signed gradient votes in 5×5 cells with eight orientations,
+normalizes 200 features and scores ten linear classifiers. The 2,000 quantized
+coefficients occupy 2,000 printable bytes, plus ten biases and Lua code.
+The score gap is the difference between the two highest scores. It is not a
+probability. Flat images are rejected. Other out-of-distribution inputs can
+still produce a digit.
+
+The [host result](models/mnist/host-result.json) records **9,882/10,000**
+correct on the untouched test split, including a confusion matrix with true
+labels as rows. The 4,045-byte source size excludes the runtime. Latency and
+heap measurements are from an arm64 macOS host. USB hardware measurements
+and accuracy on freehand drawings remain unverified.

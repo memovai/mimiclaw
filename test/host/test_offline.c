@@ -52,6 +52,8 @@ static int nvs_erase_key(int h, const char *key)
     stored = 0;
     return ESP_OK;
 }
+#define ESP_ERROR_CHECK(expr) assert((expr) == ESP_OK)
+#include "heuge/adapter.c"
 #include "cli/offline_skill.c"
 #undef MIMI_SPIFFS_BASE
 #define MIMI_SPIFFS_BASE "."
@@ -78,7 +80,13 @@ int main(void)
 {
     assert(mimi_lua_register_module("tool", mimi_luaopen_storage) == ESP_OK);
     assert(mimi_lua_register_module("gpio", gpio_stub) == ESP_OK);
-    script("assert(gpio and not storage and not skill and not tool and not io and not os)");
+    heuge_register();
+    assert(command(2, (char *[]){"heuge","list"}) == 1);
+    script("assert(gpio and not storage and not skill and not tool and not io and not os) "
+           "local row = string.rep('0',12)..'fff'..string.rep('0',13) "
+           "local pad = string.rep('0',112) "
+           "local value, gap = heuge.run('mnist',pad..row:rep(20)..pad) "
+           "assert(value == 1 and gap > 0)");
     char *start[] = {"offline", "start", "demo", "10"};
     assert(offline_cmd(4,start) == 1);
     enabled = true;

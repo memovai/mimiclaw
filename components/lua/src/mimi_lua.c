@@ -278,7 +278,7 @@ static lua_State *new_sandbox(lua_ctx_t *c, const char *args_json, bool local)
 
     /* Externally registered modules (gpio, ...). */
     for (int i = 0; i < s_mod_count; i++) {
-        if (local && strcmp(s_mods[i].name, "gpio") != 0) continue;
+        if (local && strcmp(s_mods[i].name, "gpio") && strcmp(s_mods[i].name, "heuge")) continue;
         luaL_requiref(L, s_mods[i].name, s_mods[i].fn, 1);
         lua_pop(L, 1);
     }

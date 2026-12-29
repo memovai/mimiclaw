@@ -32,6 +32,7 @@ jobs:
           bash test/host/run_context.sh
           bash test/host/run_skill_version.sh
           bash test/host/run_offline.sh
+          bash test/host/run_heuge.sh
           python test/host/test_backup.py
       - name: Build firmware (ESP32-S3)
         shell: bash

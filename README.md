@@ -253,6 +253,8 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 ## On the board
 
+[Heuge](heuge/README.md) runs offline models from Lua skills and the serial harness. Try its MNIST drawing pad locally with `bash heuge/build.sh` followed by `python3 heuge/models/mnist/demo.py`.
+
 - Visit `http://BOARD_IP:18789/live` for [live activity](docs/LIVE_ACTIVITY.md). The read-only page exposes usage counts without authentication. Use a trusted network.
 - Use the serial console to [run one local Lua skill on an interval](docs/OFFLINE_SKILLS.md). Use `offline start` for a temporary job or `offline save` for verified restart without a model or network.
 - [Save or restore a Lua checkpoint](docs/SKILL_VERSION.md) with `skill_version`. Stop and disarm scheduled scripts before rolling back.
