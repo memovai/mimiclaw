@@ -10,7 +10,27 @@ Typical uses:
 
 - first-time Wi-Fi setup without editing firmware
 - updating saved Wi-Fi, model, proxy, or bot credentials later
-- recovering a device that can no longer join the previous router
+
+## Router startup and outages
+
+Only a board with no configured SSID enters captive setup automatically.
+A configured board waits for its first IP address, logging a warning after
+30 seconds. It keeps retrying with a 1, 2, 4, 8, 16, then 30 second delay
+until connected. The same recovery applies after disconnection. The console
+and approved offline jobs remain available while the router boots.
+Network services start once after the first IP address.
+
+For a changed SSID or invalid password, use the trusted serial console:
+
+```text
+set_wifi "New network" "New password"
+restart
+```
+
+Test recovery by starting the board with its configured router off. Start the
+router two minutes later and check that the board acquires an address without
+manual setup. Repeat after initial connection and verify services are not started twice.
+
 
 ## Requirements
 
