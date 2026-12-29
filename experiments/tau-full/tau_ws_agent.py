@@ -140,10 +140,14 @@ class WSDevice:
         self.calls: List[dict] = []   # filled from the serial log after the episode
 
     def _connect(self):
+        token = os.environ.get("MIMI_DEVICE_TOKEN", "")
+        if len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
+            raise TransportError("Set MIMI_DEVICE_TOKEN from the serial pair command")
         try:
             self.s = socket.create_connection((self.ip, self.port), timeout=10)
             k = base64.b64encode(os.urandom(16)).decode()
             self.s.sendall((f"GET / HTTP/1.1\r\nHost:{self.ip}\r\nUpgrade:websocket\r\n"
+                            f"Authorization: Bearer {token}\r\n"
                             f"Connection:Upgrade\r\nSec-WebSocket-Key:{k}\r\n"
                             "Sec-WebSocket-Version:13\r\n\r\n").encode())
             r = b""
@@ -152,8 +156,14 @@ class WSDevice:
                 if not chunk:
                     raise TransportError("handshake closed")
                 r += chunk
+            if r.split(b" ", 2)[1:2] != [b"101"]:
+                raise TransportError("WebSocket upgrade rejected. Check MIMI_DEVICE_TOKEN")
             self.s.settimeout(400)
+        except TransportError:
+            self.close()
+            raise
         except (OSError, socket.timeout) as e:
+            self.close()
             raise TransportError(f"connect: {e}") from e
 
     def _send(self, obj):
@@ -252,11 +262,11 @@ class WSDevice:
         return False
 
     def abort(self):
-        """Release a device loop blocked on an observation (new connection)."""
+        """Only the connection that started an episode can abort it."""
         try:
-            self.close()
-            self._connect()
-            self._send({"type": "episode_abort", "chat_id": self.chat_id})
+            if not self.s:
+                return
+            self._send({"type": "episode_abort"})
             time.sleep(0.5)
         except TransportError:
             pass
