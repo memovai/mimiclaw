@@ -1,4 +1,6 @@
 #include "cron/cron_service.h"
+#include "clock/clock_service.h"
+#include "esp_timer.h"
 #include "mimi_config.h"
 #include "bus/message_bus.h"
 
@@ -238,17 +240,59 @@ static esp_err_t cron_save_jobs(void)
 
 /* ── Due-job processing ───────────────────────────────────────── */
 
+static void schedule_interval(cron_job_t *job, time_t now, int64_t uptime_us)
+{
+    job->awaiting_clock = false;
+    job->deadline_us = uptime_us + (int64_t)job->interval_s * 1000000;
+    job->next_run = clock_service_valid(now) ? now + job->interval_s : 0;
+}
+
+static bool job_due(cron_job_t *job, time_t now, int64_t uptime_us)
+{
+    bool valid = clock_service_valid(now);
+    if (job->kind == CRON_KIND_AT) {
+        return valid && job->next_run > 0 && job->next_run <= now;
+    }
+    if (!job->interval_s) return false;
+    /* Restored jobs have only a persisted epoch. Map it once after sync.
+     * While the clock is unset, keep an interval fallback for offline use. */
+    if (!job->deadline_us || job->awaiting_clock) {
+        if (!valid && job->next_run > 0) {
+            job->awaiting_clock = true;
+            if (!job->deadline_us) {
+                job->deadline_us = uptime_us + (int64_t)job->interval_s * 1000000;
+            }
+            return uptime_us >= job->deadline_us;
+        }
+        if (valid && job->next_run > 0) {
+            job->awaiting_clock = false;
+            if (job->next_run <= now) {
+                job->deadline_us = uptime_us;
+                return true;
+            }
+            int64_t remaining = job->next_run - now;
+            if (remaining > job->interval_s) remaining = job->interval_s;
+            job->deadline_us = uptime_us + remaining * 1000000;
+        } else {
+            schedule_interval(job, now, uptime_us);
+        }
+    }
+    if (uptime_us >= job->deadline_us) return true;
+    job->next_run = valid ? now + (job->deadline_us - uptime_us + 999999) / 1000000 : 0;
+    return false;
+}
+
 static void cron_process_due_jobs(void)
 {
     time_t now = time(NULL);
+    int64_t uptime_us = esp_timer_get_time();
 
     bool changed = false;
 
     for (int i = 0; i < s_job_count; i++) {
         cron_job_t *job = &s_jobs[i];
         if (!job->enabled) continue;
-        if (job->next_run <= 0) continue;
-        if (job->next_run > now) continue;
+        if (!job_due(job, now, uptime_us)) continue;
 
         /* Job is due — fire it */
         ESP_LOGI(TAG, "Cron job firing: %s (%s)", job->name, job->id);
@@ -267,7 +311,7 @@ static void cron_process_due_jobs(void)
         }
 
         /* Update state */
-        job->last_run = now;
+        job->last_run = clock_service_valid(now) ? now : 0;
 
         if (job->kind == CRON_KIND_AT) {
             /* One-shot: disable or delete */
@@ -285,7 +329,7 @@ static void cron_process_due_jobs(void)
             }
         } else {
             /* Recurring: compute next run */
-            job->next_run = now + job->interval_s;
+            schedule_interval(job, now, uptime_us);
         }
 
         changed = true;
@@ -313,7 +357,7 @@ static void compute_initial_next_run(cron_job_t *job)
     time_t now = time(NULL);
 
     if (job->kind == CRON_KIND_EVERY) {
-        job->next_run = now + job->interval_s;
+        schedule_interval(job, now, esp_timer_get_time());
     } else if (job->kind == CRON_KIND_AT) {
         if (job->at_epoch > now) {
             job->next_run = job->at_epoch;
@@ -339,16 +383,16 @@ esp_err_t cron_service_start(void)
         return ESP_OK;
     }
 
-    /* Recompute next_run for all enabled jobs that don't have one */
     time_t now = time(NULL);
+    int64_t uptime_us = esp_timer_get_time();
     for (int i = 0; i < s_job_count; i++) {
         cron_job_t *job = &s_jobs[i];
-        if (job->enabled && job->next_run <= 0) {
-            if (job->kind == CRON_KIND_EVERY) {
-                job->next_run = now + job->interval_s;
-            } else if (job->kind == CRON_KIND_AT && job->at_epoch > now) {
-                job->next_run = job->at_epoch;
-            }
+        if (!job->enabled) continue;
+        if (job->kind == CRON_KIND_EVERY) {
+            /* Anchor an interval to service start, not the first poll. */
+            (void)job_due(job, now, uptime_us);
+        } else if (job->next_run <= 0) {
+            job->next_run = job->at_epoch;
         }
     }
 
@@ -386,6 +430,9 @@ esp_err_t cron_add_job(cron_job_t *job)
         return ESP_ERR_NO_MEM;
     }
 
+    if (job->kind == CRON_KIND_AT && !clock_service_valid(time(NULL))) {
+        return ESP_ERR_INVALID_STATE;
+    }
     /* Generate ID */
     cron_generate_id(job->id);
 

@@ -2,6 +2,10 @@
 
 #include "esp_err.h"
 #include "cJSON.h"
+#include "diagnostic.h"
+
+model_result_t llm_last_result(void);
+bool llm_key_configured(void);
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -68,6 +72,8 @@ typedef struct {
 } llm_tool_call_t;
 
 typedef struct {
+    int http_status;
+    model_result_t result;
     char *text;                                  /* accumulated text blocks */
     size_t text_len;
     llm_tool_call_t calls[MIMI_MAX_TOOL_CALLS];

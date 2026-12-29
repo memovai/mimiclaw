@@ -279,9 +279,19 @@ typedef struct {
 
 Port: **18789**. Max clients: **4**.
 
+On the trusted serial console, run `pair` to view the device token for this
+boot. Send `Authorization: Bearer <device-token>` in the WebSocket upgrade
+request to `/`. Use a client that supports custom headers. Plain WebSockets
+do not encrypt the bearer token. Use a trusted, isolated network or an
+encrypted tunnel. Keep the token out of URLs, logs and source control.
+
+Upgrading an existing sdkconfig requires enabling
+`CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT=y`. Without it the WebSocket route
+is disabled. This also applies to benchmark builds.
+
 **Client → Server:**
 ```json
-{"type": "message", "content": "Hello", "chat_id": "ws_client1"}
+{"type": "message", "content": "Hello"}
 ```
 
 **Server → Client:**
@@ -289,7 +299,9 @@ Port: **18789**. Max clients: **4**.
 {"type": "response", "content": "Hi there!", "chat_id": "ws_client1"}
 ```
 
-Client `chat_id` is auto-assigned on connection (`ws_<fd>`) but can be overridden in the first message.
+The server assigns a random chat ID per connection and ignores any incoming
+`chat_id`. Reconnecting starts a new session. Pending replies for disconnected
+clients are dropped, including when a socket descriptor is reused.
 
 ---
 
@@ -362,8 +374,8 @@ app_main()
   ├── agent_loop_init()
   ├── serial_cli_init()             Start REPL (works without WiFi)
   │
-  ├── wifi_manager_start()          Connect using build-time credentials
-  │   └── wifi_manager_wait_connected(30s)
+  ├── wifi_manager_start()          Use NVS or build-time credentials
+  │   └── Wait for first IP, retry indefinitely if configured
   │
   └── [if WiFi connected]
       ├── telegram_bot_start()      Launch tg_poll task (Core 0)

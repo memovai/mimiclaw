@@ -22,7 +22,9 @@ typedef struct {
     char channel[16];      /* Reply channel (default "system") */
     char chat_id[96];      /* Reply chat_id/open_id (default "cron") */
     int64_t last_run;      /* Last run epoch */
-    int64_t next_run;      /* Next run epoch */
+    int64_t next_run;      /* Next run epoch, or zero until clock valid */
+    bool awaiting_clock;   /* Restored interval has an epoch to reconcile */
+    int64_t deadline_us;   /* Local interval deadline, never persisted */
     bool delete_after_run; /* Remove job after firing (for AT jobs) */
 } cron_job_t;
 
@@ -32,7 +34,7 @@ typedef struct {
 esp_err_t cron_service_init(void);
 
 /**
- * Start the cron timer. Call after WiFi is connected and time is synced.
+ * Start the cron timer. Call after WiFi is connected even if time sync is pending.
  */
 esp_err_t cron_service_start(void);
 

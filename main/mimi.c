@@ -26,9 +26,11 @@
 #include "proxy/http_proxy.h"
 #include "tools/tool_registry.h"
 #include "cron/cron_service.h"
+#include "clock/clock_service.h"
 #include "heartbeat/heartbeat.h"
 #include "skills/skill_loader.h"
 #include "onboard/wifi_onboard.h"
+#include "onboard/device_pair.h"
 
 static const char *TAG = "mimi";
 
@@ -131,8 +133,11 @@ void app_main(void)
         return;
     }
 
+    device_pair_init();
+
     /* Initialize subsystems */
     ESP_ERROR_CHECK(message_bus_init());
+    clock_service_init();
     ESP_ERROR_CHECK(memory_store_init());
     ESP_ERROR_CHECK(profile_store_init());
     ESP_ERROR_CHECK(event_log_init());
@@ -155,29 +160,27 @@ void app_main(void)
 
     /* Start WiFi */
     esp_err_t wifi_err = wifi_manager_start();
-    bool wifi_ok = false;
-    if (wifi_err == ESP_OK) {
-        ESP_LOGI(TAG, "Scanning nearby APs on boot...");
-        wifi_manager_scan_and_print();
-        ESP_LOGI(TAG, "Waiting for WiFi connection...");
-        if (wifi_manager_wait_connected(30000) == ESP_OK) {
-            wifi_ok = true;
-            ESP_LOGI(TAG, "WiFi connected: %s", wifi_manager_get_ip());
-        } else {
-            ESP_LOGW(TAG, "WiFi connection timeout");
-        }
-    } else {
-        ESP_LOGW(TAG, "No WiFi credentials configured");
+    if (wifi_err == ESP_ERR_NOT_FOUND) {
+        ESP_LOGI(TAG, "No saved network. Starting WiFi onboarding.");
+        wifi_onboard_start(WIFI_ONBOARD_MODE_CAPTIVE);
+        return;
+    }
+    if (wifi_err != ESP_OK) {
+        ESP_LOGE(TAG, "Cannot load WiFi settings: %s. Check credentials over serial.",
+                 esp_err_to_name(wifi_err));
+        return;
     }
 
-    if (!wifi_ok) {
-        ESP_LOGW(TAG, "Entering WiFi onboarding mode...");
-        wifi_onboard_start(WIFI_ONBOARD_MODE_CAPTIVE);  /* blocks, restarts on success */
-        return;  /* unreachable */
+    /* Only this task starts network services. Keep the console and local
+     * automation available even when the router boots later than the board. */
+    if (wifi_manager_wait_connected(30000) != ESP_OK) {
+        ESP_LOGW(TAG, "WiFi unavailable. Retrying. Use serial set_wifi and restart to change networks.");
+        while (wifi_manager_wait_connected(UINT32_MAX) != ESP_OK) {}
     }
+    ESP_LOGI(TAG, "WiFi connected: %s", wifi_manager_get_ip());
 
     if (wifi_onboard_start(WIFI_ONBOARD_MODE_ADMIN) != ESP_OK) {
-        ESP_LOGW(TAG, "Local admin portal unavailable; continuing without config hotspot");
+        ESP_LOGW(TAG, "Local admin portal unavailable; continuing without LAN settings");
     }
 
     {
@@ -191,6 +194,7 @@ void app_main(void)
         /* Start network-dependent services */
         ESP_ERROR_CHECK(agent_loop_start());
         if (!MIMI_BENCHMARK_ENABLED) {
+            clock_service_start();
             ESP_ERROR_CHECK(telegram_bot_start());
             ESP_ERROR_CHECK(feishu_bot_start());
             cron_service_start();

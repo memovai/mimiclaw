@@ -55,7 +55,6 @@
 #endif
 
 /* WiFi */
-#define MIMI_WIFI_MAX_RETRY          10
 #define MIMI_WIFI_RETRY_BASE_MS      1000
 #define MIMI_WIFI_RETRY_MAX_MS       30000
 

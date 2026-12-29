@@ -1,6 +1,9 @@
 #include "experiment_probe.h"
 #include "serial_cli.h"
 #include "heuge/heuge.h"
+#include "onboard/device_pair.h"
+#include "cli_search.h"
+#include "clock/clock_service.h"
 #include "offline_skill.h"
 #include "mimi_config.h"
 #include "memory/mem_level.h"
@@ -19,7 +22,6 @@
 #include "proxy/http_proxy.h"
 #include "tools/tool_registry.h"
 #include "tools/tool_web_search.h"
-#include "cli_search.h"
 #include "cron/cron_service.h"
 #include "heartbeat/heartbeat.h"
 #include "skills/skill_loader.h"
@@ -137,8 +139,12 @@ static int cmd_wifi_set(int argc, char **argv)
         arg_print_errors(stderr, wifi_set_args.end, argv[0]);
         return 1;
     }
-    wifi_manager_set_credentials(wifi_set_args.ssid->sval[0],
-                                  wifi_set_args.password->sval[0]);
+    esp_err_t err = wifi_manager_set_credentials(wifi_set_args.ssid->sval[0],
+                                                 wifi_set_args.password->sval[0]);
+    if (err != ESP_OK) {
+        printf("WiFi save failed (%s). Check credentials and retry.\n", esp_err_to_name(err));
+        return 1;
+    }
     printf("WiFi credentials saved. Restart to apply.\n");
     return 0;
 }
@@ -1601,6 +1607,29 @@ static int cmd_chat_reset(int argc, char **argv)
     return 0;
 }
 
+/* Local observations only. No requests, prompts, IDs or credentials. */
+static int cmd_doctor(int argc, char **argv)
+{
+    size_t total = 0, used = 0;
+    printf("WiFi: %s\n", wifi_manager_is_connected() ? "connected" :
+           wifi_manager_has_credentials() ? "disconnected" : "not configured");
+    printf("Clock: %s\n", clock_service_valid(time(NULL)) ? "date plausible" : "not set");
+    printf("Model key: %s. %s\n", llm_key_configured() ? "present" : "missing",
+           model_hint(llm_last_result()));
+    int64_t owner = telegram_owner_get();
+    printf("Telegram input: %s\n", owner < 0 ? "blocked" : owner ? "owner only" : "unrestricted");
+    if (esp_spiffs_info(NULL, &total, &used) == ESP_OK && total >= used)
+        printf("SPIFFS: %zu / %zu bytes free\n", total - used, total);
+    else puts("SPIFFS unavailable");
+    printf("Free internal RAM: %zu bytes, PSRAM: %zu bytes\n",
+           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+           heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    unsigned runs;
+    const char *state = offline_skill_status(&runs);
+    printf("Local automation: %s, completed=%u\n", state, runs);
+    return 0;
+}
+
 esp_err_t serial_cli_init(void)
 {
     esp_console_repl_t *repl = NULL;
@@ -2177,8 +2206,15 @@ esp_err_t serial_cli_init(void)
     esp_console_cmd_register(&restart_cmd);
 
     heuge_register();
+    ESP_ERROR_CHECK(device_pair_register());
+
     /* Start REPL */
     if (!MIMI_BENCHMARK_ENABLED) ESP_ERROR_CHECK(offline_skill_register());
+    const esp_console_cmd_t doctor = {
+        .command = "doctor", .help = "Local device and last model diagnostics",
+        .func = cmd_doctor,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&doctor));
     experiment_register_cli();
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
     ESP_LOGI(TAG, "Serial CLI started");
