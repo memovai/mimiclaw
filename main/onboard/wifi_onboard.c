@@ -14,6 +14,7 @@
 #include "esp_http_server.h"
 #include "esp_system.h"
 #include "config_fields.h"
+#include "llm/llm_proxy.h"
 #include "cJSON.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -213,7 +214,13 @@ static esp_err_t http_post_save(httpd_req_t *req)
         received += ret;
     }
 
+    if (!llm_try_lock()) {
+        free(buf);
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "Model busy. Retry when idle.");
+    }
     esp_err_t result = onboard_apply_config(buf, total_len);
+    llm_unlock();
     free(buf);
     if (result != ESP_OK) {
         if (result == ESP_ERR_INVALID_ARG)

@@ -200,9 +200,9 @@ mimi> clear_proxy                    # 清除代理
 ```
 mimi> wifi_set MySSID MyPassword   # 换 WiFi
 mimi> set_tg_token 123456:ABC...   # 换 Telegram Bot Token
-mimi> set_api_key sk-ant-api03-... # 换 API Key（Anthropic 或 OpenAI）
-mimi> set_model_provider openai    # 切换提供商（anthropic|openai）
-mimi> set_model gpt-4o             # 换模型
+mimi> model_use openai gpt-6.3-astra
+mimi> set_api_key <key>
+mimi> llm_info
 mimi> set_proxy 192.168.1.83 7897  # 设置代理
 mimi> clear_proxy                  # 清除代理
 mimi> set_search_key BSA...        # 设置 Brave Search API Key
@@ -210,6 +210,8 @@ mimi> set_tavily_key tvly-...      # 设置 Tavily API Key（优先）
 mimi> config_show                  # 查看所有配置（脱敏显示）
 mimi> config_reset                 # 重置连接配置，保留 Telegram 主人绑定和离线任务
 ```
+
+支持 Anthropic、Gemini 和自定义 HTTPS 网关。先选择模型和地址，再在私密终端输入密钥。详见[模型接入与本地模拟](docs/MODEL_SETUP.md)。
 
 **调试与运维：**
 

@@ -16,6 +16,10 @@ bool llm_key_configured(void);
  * Initialize the LLM proxy. Reads API key and model from build-time secrets, then NVS.
  */
 esp_err_t llm_proxy_init(void);
+esp_err_t llm_use(const char *provider, const char *model, const char *url);
+const char *llm_authority(void);
+bool llm_try_lock(void);
+void llm_unlock(void);
 
 /**
  * Save the LLM API key to NVS.

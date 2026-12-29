@@ -1,5 +1,6 @@
 #include "experiment_probe.h"
 #include "llm_proxy.h"
+#include "key_store.h"
 #include "mimi_config.h"
 #include "proxy/http_proxy.h"
 
@@ -25,11 +26,13 @@ static char s_api_key[LLM_API_KEY_MAX_LEN] = {0};
 static float s_temperature = -1.0f;   /* <0: provider default */
 static char s_model[LLM_MODEL_MAX_LEN] = MIMI_LLM_DEFAULT_MODEL;
 static char s_provider[16] = MIMI_LLM_PROVIDER_DEFAULT;
-/* OpenAI-compatible endpoint override (for Gemini/other OpenAI-compat APIs).
-   host: bare hostname; url: full https URL; path: request path for proxy mode. */
-static char s_oai_host[80] = "api.openai.com";
-static char s_oai_url[160]  = "https://api.openai.com/v1/chat/completions";
-static char s_oai_path[80]  = "/v1/chat/completions";
+static llm_endpoint_t s_oai;
+static bool endpoint_valid;
+static _Atomic int last_result;
+static atomic_flag in_use = ATOMIC_FLAG_INIT;
+
+bool llm_try_lock(void) { return !atomic_flag_test_and_set(&in_use); }
+void llm_unlock(void) { atomic_flag_clear(&in_use); }
 
 static void llm_log_payload(const char *label, const char *payload)
 {
@@ -248,20 +251,20 @@ static const char *llm_api_url(void)
        second path on the same host. Both are needed. */
     if (s_url_override) return s_url_override;
     if (provider_is_gemini()) return MIMI_GEMINI_API_URL;
-    return provider_is_openai() ? s_oai_url : MIMI_LLM_API_URL;
+    return provider_is_openai() ? s_oai.url : MIMI_LLM_API_URL;
 }
 
 static const char *llm_api_host(void)
 {
     if (provider_is_gemini()) return MIMI_GEMINI_API_HOST;
-    return provider_is_openai() ? s_oai_host : "api.anthropic.com";
+    return provider_is_openai() ? s_oai.host : "api.anthropic.com";
 }
 
 static const char *llm_api_path(void)
 {
     if (s_path_override) return s_path_override;
     if (provider_is_gemini()) return MIMI_GEMINI_API_PATH;
-    return provider_is_openai() ? s_oai_path : "/v1/messages";
+    return provider_is_openai() ? s_oai.path : "/v1/messages";
 }
 
 /* ── Init ─────────────────────────────────────────────────────── */
@@ -280,59 +283,64 @@ float llm_proxy_temperature(void)
     return s_temperature;
 }
 
+const char *llm_authority(void)
+{
+    if (!endpoint_valid) return "invalid";
+    return !strcmp(s_provider, "openai") ? s_oai.authority : llm_api_host();
+}
+
+static bool read_setting(nvs_handle_t h, const char *key, char *out, size_t cap,
+                         const char *fallback)
+{
+    size_t n = cap;
+    esp_err_t err = nvs_get_str(h, key, out, &n);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        if (strlen(fallback) >= cap) return false;
+        safe_copy(out, cap, fallback);
+        return true;
+    }
+    return err == ESP_OK;
+}
+
 esp_err_t llm_proxy_init(void)
 {
-    /* Start with build-time defaults */
-    if (MIMI_SECRET_API_KEY[0] != '\0') {
-        safe_copy(s_api_key, sizeof(s_api_key), MIMI_SECRET_API_KEY);
+    atomic_store(&last_result, MODEL_UNTESTED);
+    const char *provider = MIMI_SECRET_MODEL_PROVIDER[0] ?
+        MIMI_SECRET_MODEL_PROVIDER : MIMI_LLM_PROVIDER_DEFAULT;
+    const char *model = MIMI_SECRET_MODEL[0] ? MIMI_SECRET_MODEL : MIMI_LLM_DEFAULT_MODEL;
+    safe_copy(s_provider, sizeof(s_provider), provider);
+    safe_copy(s_model, sizeof(s_model), model);
+    char url[160] = MIMI_OPENAI_API_URL, scope[160] = "";
+    bool compiled_key = true;
+    s_api_key[0] = 0;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(MIMI_NVS_LLM, NVS_READONLY, &h);
+    bool ok = err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND;
+    if (err == ESP_OK) {
+        ok = read_setting(h, MIMI_NVS_KEY_PROVIDER, s_provider, sizeof(s_provider), provider)
+          && read_setting(h, MIMI_NVS_KEY_MODEL, s_model, sizeof(s_model), model)
+          && read_setting(h, LLM_OAI_URL, url, sizeof(url), MIMI_OPENAI_API_URL)
+          && read_setting(h, LLM_KEY_ROUTE, scope, sizeof(scope), "");
+        size_t n = sizeof(s_api_key);
+        err = nvs_get_str(h, MIMI_NVS_KEY_API_KEY, s_api_key, &n);
+        compiled_key = err == ESP_ERR_NVS_NOT_FOUND;
+        ok = ok && (err == ESP_OK || compiled_key);
+        nvs_close(h);
     }
-    if (MIMI_SECRET_MODEL[0] != '\0') {
-        safe_copy(s_model, sizeof(s_model), MIMI_SECRET_MODEL);
+    bool oai_valid = llm_parse_endpoint(url, &s_oai);
+    endpoint_valid = ok && llm_valid_provider(s_provider) &&
+        llm_valid_field(s_model, sizeof(s_model)) && (strcmp(s_provider,"openai") || oai_valid);
+    const char *route = !strcmp(s_provider,"openai") ? s_oai.url : s_provider;
+    if (compiled_key) {
+        const char *built_for = !strcmp(provider,"openai") ? MIMI_OPENAI_API_URL : provider;
+        if (!strcmp(route, built_for) && llm_valid_field(MIMI_SECRET_API_KEY, sizeof(s_api_key)))
+            safe_copy(s_api_key, sizeof(s_api_key), MIMI_SECRET_API_KEY);
+    } else if (scope[0] && strcmp(scope, route)) {
+        s_api_key[0] = 0;
     }
-    if (MIMI_SECRET_MODEL_PROVIDER[0] != '\0') {
-        safe_copy(s_provider, sizeof(s_provider), MIMI_SECRET_MODEL_PROVIDER);
-    }
-
-    /* NVS overrides take highest priority (set via CLI) */
-    nvs_handle_t nvs;
-    if (nvs_open(MIMI_NVS_LLM, NVS_READONLY, &nvs) == ESP_OK) {
-        char tmp[LLM_API_KEY_MAX_LEN] = {0};
-        size_t len = sizeof(tmp);
-        if (nvs_get_str(nvs, MIMI_NVS_KEY_API_KEY, tmp, &len) == ESP_OK && tmp[0]) {
-            safe_copy(s_api_key, sizeof(s_api_key), tmp);
-        }
-        char model_tmp[LLM_MODEL_MAX_LEN] = {0};
-        len = sizeof(model_tmp);
-        if (nvs_get_str(nvs, MIMI_NVS_KEY_MODEL, model_tmp, &len) == ESP_OK && model_tmp[0]) {
-            safe_copy(s_model, sizeof(s_model), model_tmp);
-        }
-        char provider_tmp[16] = {0};
-        len = sizeof(provider_tmp);
-        if (nvs_get_str(nvs, MIMI_NVS_KEY_PROVIDER, provider_tmp, &len) == ESP_OK && provider_tmp[0]) {
-            safe_copy(s_provider, sizeof(s_provider), provider_tmp);
-        }
-        char oai_url[160] = {0}; len = sizeof(oai_url);
-        if (nvs_get_str(nvs, "oai_url", oai_url, &len) == ESP_OK && oai_url[0]) {
-            safe_copy(s_oai_url, sizeof(s_oai_url), oai_url);
-            /* derive host and path from the url */
-            const char *h = strstr(oai_url, "://");
-            h = h ? h + 3 : oai_url;
-            const char *slash = strchr(h, '/');
-            if (slash) {
-                size_t hl = slash - h;
-                if (hl < sizeof(s_oai_host)) { memcpy(s_oai_host, h, hl); s_oai_host[hl] = 0; }
-                safe_copy(s_oai_path, sizeof(s_oai_path), slash);
-            }
-        }
-        nvs_close(nvs);
-    }
-
-    if (s_api_key[0]) {
-        ESP_LOGI(TAG, "LLM proxy initialized (provider: %s, model: %s)", s_provider, s_model);
-    } else {
-        ESP_LOGW(TAG, "No API key. Use CLI: set_api_key <KEY>");
-    }
-    return ESP_OK;
+    if (!endpoint_valid || !llm_valid_field(s_api_key, sizeof(s_api_key))) s_api_key[0] = 0;
+    if (!endpoint_valid) ESP_LOGE(TAG, "Invalid model configuration. Use model_use to repair.");
+    return ESP_OK; // keep the console available even with invalid saved settings
 }
 
 /* ── Direct path: persistent keep-alive esp_http_client ──────── */
@@ -349,6 +357,7 @@ static esp_err_t ensure_client(void)
         .buffer_size_tx = 4096,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .keep_alive_enable = true,
+        .disable_auto_redirect = true,
     };
 
     s_client = esp_http_client_init(&config);
@@ -372,7 +381,7 @@ static esp_err_t ensure_client(void)
 
 /* Close the persistent connection. Call at the end of a turn, and whenever
  * the endpoint or credentials change. Safe when no client exists. */
-void llm_proxy_close_connection(void)
+static void close_client(void)
 {
     if (s_client) {
         esp_http_client_close(s_client);
@@ -404,7 +413,7 @@ static esp_err_t llm_http_direct(const char *post_data, resp_buf_t *rb, int *out
 
         ESP_LOGW(TAG, "perform failed (%s); connection dropped (attempt %d/2)",
                  esp_err_to_name(err), attempt + 1);
-        llm_proxy_close_connection();
+        close_client();
         if (attempt + 1 < 2 && ensure_client() != ESP_OK) return ESP_FAIL;
     }
 
@@ -418,7 +427,8 @@ static esp_err_t llm_http_direct(const char *post_data, resp_buf_t *rb, int *out
 
 static esp_err_t llm_http_via_proxy(const char *post_data, resp_buf_t *rb, int *out_status)
 {
-    proxy_conn_t *conn = proxy_conn_open(llm_api_host(), 443, 30000);
+    bool custom = !strcmp(s_provider, "openai");
+    proxy_conn_t *conn = proxy_conn_open(llm_api_host(), custom ? s_oai.port : 443, 30000);
     if (!conn) return ESP_ERR_HTTP_CONNECT;
     rb->t_connected = esp_timer_get_time();   /* TCP + CONNECT tunnel + TLS */
 
@@ -433,7 +443,7 @@ static esp_err_t llm_http_via_proxy(const char *post_data, resp_buf_t *rb, int *
             "Authorization: Bearer %s\r\n"
             "Content-Length: %d\r\n"
             "Connection: close\r\n\r\n",
-            llm_api_path(), llm_api_host(), s_api_key, body_len);
+            llm_api_path(), llm_authority(), s_api_key, body_len);
     } else {
         hlen = snprintf(header, sizeof(header),
             "POST %s HTTP/1.1\r\n"
@@ -508,11 +518,12 @@ static esp_err_t llm_http_call(const char *post_data, resp_buf_t *rb, int *out_s
 /* One embedding, quantised to int8 as the store keeps them. Magnitudes cancel
    in the dot product because both sides are quantised the same way, so only the
    ordering matters and the largest component sets the scale. */
-esp_err_t llm_embed(const char *text, int8_t *out, size_t dim)
+static esp_err_t embed_impl(const char *text, int8_t *out, size_t dim)
 {
     if (!text || !out || dim == 0) return ESP_ERR_INVALID_ARG;
-    if (strcmp(s_provider, "openai") || strcmp(s_oai_host, "api.openai.com"))
+    if (strcmp(s_provider, "openai") || strcmp(s_oai.url, MIMI_OPENAI_API_URL))
         return ESP_ERR_NOT_SUPPORTED;
+    if (!endpoint_valid) return ESP_ERR_INVALID_ARG;
     if (s_api_key[0] == '\0') return ESP_ERR_INVALID_STATE;
 
     cJSON *body = cJSON_CreateObject();
@@ -529,11 +540,11 @@ esp_err_t llm_embed(const char *text, int8_t *out, size_t dim)
         return ESP_ERR_NO_MEM;
     }
     int status = 0;
-    llm_proxy_close_connection();
+    close_client();
     s_url_override  = MIMI_OPENAI_EMBED_URL;
     s_path_override = MIMI_OPENAI_EMBED_PATH;
     esp_err_t err = llm_http_call(post, &rb, &status);
-    llm_proxy_close_connection();
+    close_client();
     s_url_override  = NULL;
     s_path_override = NULL;
     free(post);
@@ -824,6 +835,7 @@ static esp_err_t llm_chat_tools_impl(const char *system_prompt,
     const int64_t t_entry = esp_timer_get_time();
     llm_usage_t usage = { -1, -1, -1, -1 };
 
+    if (!endpoint_valid) return ESP_ERR_INVALID_ARG;
     if (s_api_key[0] == '\0') return ESP_ERR_INVALID_STATE;
 
     /* Build request body (non-streaming) */
@@ -1085,68 +1097,60 @@ static esp_err_t llm_chat_tools_impl(const char *system_prompt,
 
 /* ── NVS helpers ──────────────────────────────────────────────── */
 
-esp_err_t llm_set_api_key(const char *api_key)
+void llm_proxy_close_connection(void)
 {
-    nvs_handle_t nvs;
-    ESP_ERROR_CHECK(nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs));
-    ESP_ERROR_CHECK(nvs_set_str(nvs, MIMI_NVS_KEY_API_KEY, api_key));
-    ESP_ERROR_CHECK(nvs_commit(nvs));
-    nvs_close(nvs);
-
-    safe_copy(s_api_key, sizeof(s_api_key), api_key);
-    llm_proxy_close_connection();  /* auth header changed; rebuild on next call */
-    ESP_LOGI(TAG, "API key saved");
-    return ESP_OK;
+    if (!llm_try_lock()) return;
+    close_client();
+    llm_unlock();
 }
 
-esp_err_t llm_set_model(const char *model)
+esp_err_t llm_embed(const char *text, int8_t *out, size_t dim)
 {
-    nvs_handle_t nvs;
-    ESP_ERROR_CHECK(nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs));
-    ESP_ERROR_CHECK(nvs_set_str(nvs, MIMI_NVS_KEY_MODEL, model));
-    ESP_ERROR_CHECK(nvs_commit(nvs));
-    nvs_close(nvs);
-
-    safe_copy(s_model, sizeof(s_model), model);
-    ESP_LOGI(TAG, "Model set to: %s", s_model);
-    return ESP_OK;
+    if (!llm_try_lock()) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = embed_impl(text, out, dim);
+    llm_unlock();
+    return err;
 }
 
-esp_err_t llm_set_openai_url(const char *url)
+static esp_err_t update(const char *provider, const char *model, const char *url, const char *key)
 {
-    nvs_handle_t nvs;
-    ESP_ERROR_CHECK(nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs));
-    ESP_ERROR_CHECK(nvs_set_str(nvs, "oai_url", url));
-    ESP_ERROR_CHECK(nvs_commit(nvs));
-    nvs_close(nvs);
-    safe_copy(s_oai_url, sizeof(s_oai_url), url);
-    llm_proxy_close_connection();
-    const char *h = strstr(url, "://"); h = h ? h + 3 : url;
-    const char *slash = strchr(h, '/');
-    if (slash) {
-        size_t hl = slash - h;
-        if (hl < sizeof(s_oai_host)) { memcpy(s_oai_host, h, hl); s_oai_host[hl] = 0; }
-        safe_copy(s_oai_path, sizeof(s_oai_path), slash);
+    llm_endpoint_t ep;
+    if ((provider && !llm_valid_provider(provider)) ||
+        (model && !llm_valid_field(model, sizeof(s_model))) ||
+        (url && !llm_parse_endpoint(url, &ep)) ||
+        (key && !llm_valid_field(key, sizeof(s_api_key)))) return ESP_ERR_INVALID_ARG;
+    if (!llm_try_lock()) return ESP_ERR_INVALID_STATE;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        if (provider || url) err = llm_pin_old_key(h);
+        if (err == ESP_OK && url) err = nvs_set_str(h, LLM_OAI_URL, ep.url);
+        if (err == ESP_OK && model) err = nvs_set_str(h, MIMI_NVS_KEY_MODEL, model);
+        if (err == ESP_OK && provider) err = nvs_set_str(h, MIMI_NVS_KEY_PROVIDER, provider);
+        if (err == ESP_OK && key) err = llm_store_key(h, key);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
     }
-    ESP_LOGI(TAG, "OpenAI base URL set: %s (host %s)", s_oai_url, s_oai_host);
-    return ESP_OK;
+    if (err == ESP_OK) {
+        close_client();
+        llm_proxy_init();
+    }
+    llm_unlock();
+    return err;
 }
 
-esp_err_t llm_set_provider(const char *provider)
+esp_err_t llm_use(const char *provider, const char *model, const char *url)
 {
-    nvs_handle_t nvs;
-    ESP_ERROR_CHECK(nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs));
-    ESP_ERROR_CHECK(nvs_set_str(nvs, MIMI_NVS_KEY_PROVIDER, provider));
-    ESP_ERROR_CHECK(nvs_commit(nvs));
-    nvs_close(nvs);
-
-    safe_copy(s_provider, sizeof(s_provider), provider);
-    llm_proxy_close_connection();  /* endpoint + auth scheme changed; rebuild */
-    ESP_LOGI(TAG, "Provider set to: %s", s_provider);
-    return ESP_OK;
+    if (!provider || !model || (url && strcmp(provider, "openai"))) return ESP_ERR_INVALID_ARG;
+    if (!url && !strcmp(provider, "openai")) url = MIMI_OPENAI_API_URL;
+    return update(provider, model, url, NULL);
 }
 
-static _Atomic int last_result;
+esp_err_t llm_set_api_key(const char *key) { return update(NULL, NULL, NULL, key); }
+esp_err_t llm_set_model(const char *model) { return update(NULL, model, NULL, NULL); }
+esp_err_t llm_set_openai_url(const char *url) { return update(NULL, NULL, url, NULL); }
+esp_err_t llm_set_provider(const char *provider) { return update(provider, NULL, NULL, NULL); }
+
 model_result_t llm_last_result(void) { return atomic_load(&last_result); }
 bool llm_key_configured(void) { return s_api_key[0] != 0; }
 
@@ -1155,11 +1159,17 @@ esp_err_t llm_chat_tools(const char *system_prompt,
                          const char *tools_json,
                          llm_response_t *resp)
 {
- resource_begin("llm_json_tls_response");
- esp_err_t e=llm_chat_tools_impl(system_prompt,messages,tools_json,resp);
- resource_end(e);
- resp->result = model_classify(e, resp->http_status);
- if (e == ESP_OK && !resp->call_count && !resp->text_len) resp->result = MODEL_EMPTY;
- atomic_store(&last_result, resp->result);
- return e;
+    if (!llm_try_lock()) {
+        memset(resp, 0, sizeof(*resp));
+        resp->result = MODEL_BUSY;
+        return ESP_ERR_INVALID_STATE;
+    }
+    resource_begin("llm_json_tls_response");
+    esp_err_t e = llm_chat_tools_impl(system_prompt, messages, tools_json, resp);
+    resource_end(e);
+    resp->result = endpoint_valid ? model_classify(e, resp->http_status) : MODEL_REQUEST;
+    if (e == ESP_OK && !resp->call_count && !resp->text_len) resp->result = MODEL_EMPTY;
+    atomic_store(&last_result, resp->result);
+    llm_unlock();
+    return e;
 }

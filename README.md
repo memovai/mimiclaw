@@ -185,9 +185,9 @@ Connect via serial to configure or debug. **Config commands** let you change set
 ```
 mimi> wifi_set MySSID MyPassword   # change WiFi network
 mimi> set_tg_token 123456:ABC...   # change Telegram bot token
-mimi> set_api_key sk-ant-api03-... # change API key (Anthropic or OpenAI)
-mimi> set_model_provider openai    # switch provider (anthropic|openai)
-mimi> set_model gpt-4o             # change LLM model
+mimi> model_use openai gpt-6.3-astra
+mimi> set_api_key <key>
+mimi> llm_info
 mimi> set_proxy 127.0.0.1 7897  # set HTTP proxy
 mimi> clear_proxy                  # remove proxy
 mimi> set_search_key BSA...        # set Brave Search API key
@@ -195,6 +195,8 @@ mimi> set_tavily_key tvly-...      # set Tavily API key (preferred)
 mimi> config_show                  # show all config (masked)
 mimi> config_reset                 # reset connections, keep Telegram owner and offline job
 ```
+
+[Model setup](docs/MODEL_SETUP.md) covers Anthropic, Gemini and custom HTTPS gateways. Set the destination before entering its key in a private terminal.
 
 **Debug & maintenance:**
 

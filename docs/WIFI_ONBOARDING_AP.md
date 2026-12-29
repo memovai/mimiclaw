@@ -53,6 +53,11 @@ The HTML shell and read-only activity view are public. The `/config`, `/scan`
 and `/save` endpoints and WebSocket handshake require the header
 `Authorization: Bearer <device-token>`.
 
+For [model setup](MODEL_SETUP.md), check the OpenAI destination before
+entering the key. Leave the gateway URL blank to keep it or explicitly
+clear it to restore OpenAI. When submitting a new `oai_url` via JSON,
+include `"provider":"openai"` in the same update.
+
 The page prefills public fields. The Wi-Fi password, model API key, bot token,
 Feishu app secret and both search keys are write-only. Leave them blank to
 preserve existing settings. When switching Wi-Fi networks, provide the new

@@ -1,0 +1,4 @@
+#pragma once
+#include "tools/tool_registry.h"
+
+extern const mimi_tool_t heuge_fit_tool;

@@ -61,10 +61,12 @@ static int nvs_erase_key(nvs_handle_t h, const char *key)
 int main(void)
 {
     cJSON *obj = onboard_public_config();
-    assert(obj && cJSON_GetArraySize(obj) == 7);
+    assert(obj && cJSON_GetArraySize(obj) == 8);
     assert(!strcmp(cJSON_GetObjectItem(obj, "ssid")->valuestring, "home"));
     assert(!strcmp(cJSON_GetObjectItem(obj, "model")->valuestring, "build-model"));
     assert(!strcmp(cJSON_GetObjectItem(obj, "proxy_port")->valuestring, "7890"));
+    assert(!strcmp(cJSON_GetObjectItem(obj, "openai_host")->valuestring, "api.openai.com"));
+    assert(!cJSON_GetObjectItem(obj, "oai_url"));
     const char *secrets[] = {"password","api_key","tg_token","feishu_app_secret","search_key","tavily_key"};
     for (size_t i = 0; i < 6; ++i) assert(!cJSON_GetObjectItem(obj, secrets[i]));
     cJSON_Delete(obj);
@@ -76,6 +78,8 @@ int main(void)
     assert(APPLY("{\"model\":1}") == ESP_ERR_INVALID_ARG);
     assert(APPLY("{\"model\":\"ok\"} extra") == ESP_ERR_INVALID_ARG);
     assert(APPLY("{\"model\":\"A\\u0000B\"}") == ESP_ERR_INVALID_ARG);
+    assert(APPLY("{\"oai_url\":\"https://example.test/v1\"}") == ESP_ERR_INVALID_ARG);
+    assert(APPLY("{\"provider\":\"openai\",\"oai_url\":\"http://example.test\"}") == ESP_ERR_INVALID_ARG);
     assert(!writes && !erases);
     assert(APPLY("{\"password\":\" pass \",\"api_key\":\"\",\"tg_token\":null,\"proxy_port\":\"65535\"}") == ESP_OK);
     assert(writes == 2 && erases == 1);

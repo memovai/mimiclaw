@@ -172,9 +172,9 @@ idf.py -p PORT flash monitor
 ```
 mimi> wifi_set MySSID MyPassword   # WiFiネットワークを変更
 mimi> set_tg_token 123456:ABC...   # Telegram Botトークンを変更
-mimi> set_api_key sk-ant-api03-... # APIキーを変更（AnthropicまたはOpenAI）
-mimi> set_model_provider openai    # プロバイダーを切替（anthropic|openai）
-mimi> set_model gpt-4o             # LLMモデルを変更
+mimi> model_use openai gpt-6.3-astra
+mimi> set_api_key <key>
+mimi> llm_info
 mimi> set_proxy 127.0.0.1 7897    # HTTPプロキシを設定
 mimi> clear_proxy                  # プロキシを削除
 mimi> set_search_key BSA...        # Brave Search APIキーを設定
@@ -182,6 +182,8 @@ mimi> set_tavily_key tvly-...      # Tavily APIキーを設定（優先）
 mimi> config_show                  # 全設定を表示（マスク付き）
 mimi> config_reset                 # 接続設定をリセットし、Telegram 所有者とオフラインジョブを保持
 ```
+
+Anthropic、Gemini、独自の HTTPS ゲートウェイに対応しています。接続先を選び、非公開の端末でキーを入力してください。[モデル設定](docs/MODEL_SETUP.md)
 
 **デバッグ・メンテナンス：**
 
