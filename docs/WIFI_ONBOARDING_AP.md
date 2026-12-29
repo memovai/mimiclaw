@@ -42,7 +42,10 @@ Typical uses:
 
 If the firmware keeps the admin AP online after normal Wi-Fi connection, you can reconnect to `MimiClaw-XXXX` later and open `http://192.168.4.1` again.
 
-The page should prefill the currently effective configuration so you can edit only the fields you want to change.
+The page prefills public fields. The Wi-Fi password, model API key, bot token,
+Feishu app secret and both search keys are write-only. Leave them blank to
+preserve existing settings. When switching Wi-Fi networks, provide the new
+password or explicitly clear the old password for an open network.
 
 ## Config Priority
 
@@ -59,12 +62,15 @@ That means:
 
 ## Clearing Saved Values
 
-On firmware versions that support clearing fields from the portal:
+Select **Clear saved value** below a credential to remove its NVS override.
+For other fields, delete a previously populated value. Save and restart.
+A compiled-in default may still apply. For JSON clients, omitted fields and
+empty strings preserve settings. Send JSON `null` to reset a field.
+Save requests must contain at least one change. Invalid fields are rejected
+before writes. If storage fails, some fields may have changed. Recheck
+settings and retry before restarting.
 
-- leaving a field blank and saving removes the corresponding NVS key
-- after reboot, the page shows the build-time fallback if one exists
-
-If you need to wipe all saved runtime settings, use:
+To reset connection settings from a private serial terminal, use:
 
 ```text
 mimi> config_reset
