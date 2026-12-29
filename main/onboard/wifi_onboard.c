@@ -1,4 +1,5 @@
 #include "wifi_onboard.h"
+#include "device_pair.h"
 #include "onboard_html.h"
 #include "mimi_config.h"
 #include "wifi/wifi_manager.h"
@@ -113,6 +114,8 @@ static esp_err_t http_captive_redirect(httpd_req_t *req)
 
 static esp_err_t http_get_scan(httpd_req_t *req)
 {
+    if (device_pair_authorize(req) != ESP_OK) return ESP_FAIL;
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     wifi_scan_config_t scan_cfg = {
         .ssid = NULL,
         .bssid = NULL,
@@ -162,6 +165,8 @@ static esp_err_t http_get_scan(httpd_req_t *req)
 
 static esp_err_t http_get_config(httpd_req_t *req)
 {
+    if (device_pair_authorize(req) != ESP_OK) return ESP_FAIL;
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     cJSON *root = onboard_public_config();
     if (!root) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Cannot read configuration");
@@ -184,6 +189,8 @@ static esp_err_t http_get_config(httpd_req_t *req)
 
 static esp_err_t http_post_save(httpd_req_t *req)
 {
+    if (device_pair_authorize(req) != ESP_OK) return ESP_FAIL;
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     int total_len = req->content_len;
     if (total_len <= 0 || total_len > 2048) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad length");
@@ -229,7 +236,7 @@ static esp_err_t http_post_save(httpd_req_t *req)
 
 /* ── Soft AP + HTTP server startup ──────────────────────────────── */
 
-static esp_err_t start_softap(bool keep_sta)
+static esp_err_t start_softap(void)
 {
     /* Get last 2 bytes of MAC for unique SSID suffix */
     uint8_t mac[6];
@@ -244,26 +251,27 @@ static esp_err_t start_softap(bool keep_sta)
     }
 
     /* APSTA lets the local config AP coexist with WiFi scanning/STA usage. */
-    (void)keep_sta;
+    if (!device_pair_ap_password()[0]) return ESP_ERR_INVALID_STATE;
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
 
     wifi_config_t ap_cfg = {
         .ap = {
             .max_connection = 4,
-            .authmode = WIFI_AUTH_OPEN,
+            .authmode = WIFI_AUTH_WPA2_PSK,
             .channel = 1,
         },
     };
     strncpy((char *)ap_cfg.ap.ssid, ssid, sizeof(ap_cfg.ap.ssid) - 1);
     ap_cfg.ap.ssid_len = strlen(ssid);
+    strlcpy((char *)ap_cfg.ap.password, device_pair_ap_password(), sizeof(ap_cfg.ap.password));
 
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
     esp_err_t err = esp_wifi_start();
-    if (err != ESP_OK && !(keep_sta && err == ESP_ERR_WIFI_CONN)) {
+    if (err != ESP_OK) {
         return err;
     }
 
-    ESP_LOGI(TAG, "Soft AP started: %s (open)", ssid);
+    ESP_LOGI(TAG, "Soft AP started: %s (WPA2). Run pair on the serial console.", ssid);
     return ESP_OK;
 }
 
@@ -350,11 +358,10 @@ esp_err_t wifi_onboard_start(wifi_onboard_mode_t mode)
         wifi_manager_stop();
     }
 
-    /* Start soft AP */
-    esp_err_t err = start_softap(!captive);
-    if (err != ESP_OK) return err;
-
+    /* Configured boards use their existing LAN address, no extra AP. */
     if (captive) {
+        esp_err_t err = start_softap();
+        if (err != ESP_OK) return err;
         /* Start DNS hijack only for true captive portal mode. */
         xTaskCreate(dns_hijack_task, "dns_hijack",
                     MIMI_ONBOARD_DNS_STACK, NULL, 5, NULL);
@@ -364,10 +371,10 @@ esp_err_t wifi_onboard_start(wifi_onboard_mode_t mode)
     httpd_handle_t server = start_http_server(captive);
     if (!server) return ESP_FAIL;
 
-    ESP_LOGI(TAG, "Connect to MimiClaw-XXXX WiFi, then open http://192.168.4.1");
+    if (captive) ESP_LOGI(TAG, "Connect to the setup AP and open http://192.168.4.1");
 
     if (!captive) {
-        ESP_LOGI(TAG, "Local admin portal stays available while STA is connected");
+        ESP_LOGI(TAG, "Configuration available on LAN. Use serial pair for this boot.");
         return ESP_OK;
     }
 
