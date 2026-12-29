@@ -24,3 +24,4 @@ run test_mem_level     test/host/test_mem_level.c     main/memory/mem_level.c ma
 run test_event_log     test/host/test_event_log.c     main/memory/event_log.c
 run test_profile_bench -DMIMI_MEMORY_EXPERIMENTS experiments/memory-evidence/test_bench.c main/memory/profile_store.c
 run test_selector -DMIMI_MEMORY_EXPERIMENTS experiments/memory-mechanism/test_selector.c main/memory/profile_store.c
+run test_diagnostic test/host/test_diagnostic.c
