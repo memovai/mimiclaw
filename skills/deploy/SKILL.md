@@ -21,7 +21,14 @@ End-to-end guide for deploying MimiClaw to an ESP32-S3 dev board.
   idf.py --version   # should show >= 5.5
   ```
 
-### Credentials (get these first)
+### Private provisioning
+
+The device owner enters credentials locally after flashing. Never request their values
+in chat, read an existing secret header, paste them into agent commands or logs, or
+write them to source files. Keep the local monitor under the owner's control during
+entry. Do not record the session. Prepare the following privately.
+
+
 - **WiFi SSID + password** — the network the ESP32 will connect to
 - **Telegram Bot Token** — create via [@BotFather](https://t.me/BotFather) on Telegram
 - **Anthropic API Key** — from [console.anthropic.com](https://console.anthropic.com)
@@ -36,24 +43,11 @@ cd mimiclaw
 idf.py set-target esp32s3
 ```
 
-## Step 2: Configure Secrets
+## Step 2: Prepare a credential-free build
 
-```bash
-cp main/mimi_secrets.h.example main/mimi_secrets.h
-```
-
-Edit `main/mimi_secrets.h` — fill in ALL required fields:
-
-```c
-#define MIMI_SECRET_WIFI_SSID       "YourWiFiName"        // REQUIRED
-#define MIMI_SECRET_WIFI_PASS       "YourWiFiPassword"     // REQUIRED
-#define MIMI_SECRET_TG_TOKEN        "123456:ABC-DEF..."    // REQUIRED
-#define MIMI_SECRET_API_KEY         "sk-ant-api03-..."     // REQUIRED
-#define MIMI_SECRET_MODEL           ""                     // optional, defaults to claude-opus-4-5
-#define MIMI_SECRET_SEARCH_KEY      ""                     // optional: Brave Search API key
-#define MIMI_SECRET_PROXY_HOST      ""                     // optional: e.g. "192.168.1.83"
-#define MIMI_SECRET_PROXY_PORT      ""                     // optional: e.g. "7897"
-```
+Use a clean checkout without `main/mimi_secrets.h`. The header is optional. If it
+already exists, leave it untouched and build from a fresh worktree instead. Values
+from that header become part of the firmware image.
 
 **Proxy setup (China users):**
 If you need a proxy to reach Telegram/Anthropic APIs, set both `PROXY_HOST` and `PROXY_PORT`. The proxy machine must:
@@ -67,15 +61,12 @@ If you need a proxy to reach Telegram/Anthropic APIs, set both `PROXY_HOST` and 
 idf.py fullclean && idf.py build
 ```
 
-**IMPORTANT:** Always `fullclean` after changing `mimi_secrets.h` — the secrets are compiled into the binary.
-
 Expected output: `Project build complete. To flash, run: idf.py flash`
 
 ### Build Troubleshooting
 
 | Error | Fix |
 |-------|-----|
-| `mimi_secrets.h: No such file` | Run `cp main/mimi_secrets.h.example main/mimi_secrets.h` |
 | `esp_websocket_client not found` | Run `idf.py fullclean` then `idf.py build` (managed component auto-downloads) |
 | `Toolchain not found` | Re-run ESP-IDF `install.sh` and `source export.sh` |
 | Build runs out of memory | Close other apps, ESP-IDF build needs ~2GB RAM |
@@ -101,6 +92,9 @@ Common ports:
 
 ## Step 5: Flash
 
+Only use the following full flash on a new board. Existing installations need a
+[backup and compatible update](../../docs/FLASH_UPGRADE.md) to preserve user data.
+
 ```bash
 idf.py -p PORT flash monitor
 ```
@@ -110,7 +104,11 @@ Replace `PORT` with your actual port. Example:
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
-The monitor shows boot logs. Look for:
+On first boot the board may enter onboarding. Disconnect the agent from the
+monitor. The owner should open a private USB serial terminal and enter
+`set_wifi <SSID> <password>`, `set_tg_token <token>` and `set_api_key <key>` there.
+Use `restart` after provisioning. The local terminal may echo input.
+After reboot, check the following indicators without sharing raw logs.
 ```
 I (xxx) mimi: MimiClaw - ESP32-S3 AI Agent
 I (xxx) mimi: PSRAM free: ~8000000 bytes
@@ -131,13 +129,13 @@ I (xxx) mimi: All services started!
 
 ## Post-Deploy: Runtime Configuration
 
-Connect via serial (`idf.py -p PORT monitor`) and use CLI commands:
+The owner can update settings privately over serial. Replace placeholders only on the local terminal.
 
 ```
 mimi> config_show                  # see current config
-mimi> wifi_set NewSSID NewPass     # change WiFi
-mimi> set_tg_token 123456:ABC...   # change Telegram token
-mimi> set_api_key sk-ant-...       # change API key
+mimi> set_wifi <SSID> <password>     # change WiFi
+mimi> set_tg_token <token>         # change Telegram token
+mimi> set_api_key <key>            # change API key
 mimi> set_model claude-sonnet-4-5  # change model
 mimi> set_proxy 192.168.1.83 7897  # set proxy
 mimi> clear_proxy                  # remove proxy
@@ -146,20 +144,6 @@ mimi> restart                      # reboot
 ```
 
 CLI settings are stored in NVS flash and take priority over build-time values.
-
-## OTA Update (over WiFi)
-
-After initial USB flash, future updates can be done over WiFi:
-
-1. Build new firmware: `idf.py build`
-2. Host the `.bin` file on a local HTTP server:
-   ```bash
-   cd build && python3 -m http.server 8080
-   ```
-3. Send to your bot on Telegram or use the OTA CLI command with the URL:
-   ```
-   http://YOUR_PC_IP:8080/mimiclaw.bin
-   ```
 
 ## Flash Layout
 
@@ -176,11 +160,11 @@ After initial USB flash, future updates can be done over WiFi:
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| No WiFi connection | Wrong SSID/password | Check `mimi_secrets.h`, `idf.py fullclean && build && flash` |
-| "No bot token" | Empty TG token | Set via `mimi_secrets.h` or CLI `set_tg_token` |
+| No WiFi connection | Wrong SSID/password | Update via local `set_wifi` and restart |
+| "No bot token" | Empty TG token | Set privately via serial `set_tg_token` |
 | Bot doesn't respond | API key invalid | Check key at console.anthropic.com, set via CLI |
 | "Markdown send failed" | Normal with Markdown mode | Non-critical, falls back to plain text |
 | Proxy timeout | Proxy not reachable | Ensure same LAN, proxy allows LAN connections |
-| SPIFFS mount failed | First boot or corruption | Normal on first boot (auto-formats) |
+| SPIFFS mount failed | First boot or corruption | Back up SPIFFS before recovery |
 | Port busy/not found | Wrong port or cable | Try different USB port/cable, check `ls /dev/cu.usb*` |
 | Boot loop | Firmware crash | Flash via USB again, check serial logs for crash info |

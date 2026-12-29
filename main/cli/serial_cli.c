@@ -861,8 +861,8 @@ static void print_config(const char *label, const char *ns, const char *key,
         display = build_val;
     }
 
-    if (mask && strlen(display) > 6 && strcmp(display, "(empty)") != 0) {
-        printf("  %-14s: %.4s****  [%s]\n", label, display, source);
+    if (mask && strcmp(source, "not set") != 0) {
+        printf("  %-14s: ****  [%s]\n", label, source);
     } else {
         printf("  %-14s: %s  [%s]\n", label, display, source);
     }

@@ -4,10 +4,10 @@
 #
 # This script handles the full build-flash cycle:
 # 1. Checks prerequisites
-# 2. Ensures mimi_secrets.h exists
+# 2. Checks for a credential-free checkout
 # 3. Builds the firmware
 # 4. Auto-detects or uses specified serial port
-# 5. Flashes and opens monitor
+# 5. Flashes a new device
 
 set -euo pipefail
 
@@ -35,17 +35,9 @@ fi
 IDF_VER=$(idf.py --version 2>&1 | head -1)
 info "ESP-IDF: $IDF_VER"
 
-# Check secrets
-if [ ! -f main/mimi_secrets.h ]; then
-    warn "main/mimi_secrets.h not found — creating from example"
-    cp main/mimi_secrets.h.example main/mimi_secrets.h
-    warn "Edit main/mimi_secrets.h with your credentials, then re-run this script"
-    exit 1
-fi
-
-# Check if secrets are configured (WiFi SSID not empty)
-if grep -q 'MIMI_SECRET_WIFI_SSID.*""' main/mimi_secrets.h; then
-    error "WiFi SSID is empty in main/mimi_secrets.h — edit it first"
+# The device owner provisions secrets locally after first boot.
+if [ -f main/mimi_secrets.h ]; then
+    error "Build from a clean checkout without main/mimi_secrets.h to keep credentials out of firmware"
 fi
 
 # Build
@@ -83,7 +75,4 @@ idf.py -p "$PORT" flash 2>&1 | tail -10
 
 info "Flash complete!"
 echo ""
-info "Opening serial monitor (Ctrl+] to exit)..."
-echo ""
-
-idf.py -p "$PORT" monitor
+info "Open a private local serial monitor to enter credentials. See skills/deploy/SKILL.md."

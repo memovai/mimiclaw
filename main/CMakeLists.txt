@@ -35,6 +35,7 @@ idf_component_register(
         "tools/lua_mod_gpio.c"
         "tools/lua_mod_tool.c"
         "skills/skill_loader.c"
+        "onboard/config_fields.c"
         "onboard/wifi_onboard.c"
     INCLUDE_DIRS
         "."

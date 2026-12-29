@@ -12,7 +12,7 @@
 #include "esp_mac.h"
 #include "esp_http_server.h"
 #include "esp_system.h"
-#include "nvs.h"
+#include "config_fields.h"
 #include "cJSON.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -22,53 +22,6 @@
 static const char *TAG = "onboard";
 static httpd_handle_t s_server = NULL;
 static bool s_captive_mode = false;
-
-static void json_add_effective_config(cJSON *root, const char *json_key,
-                                      const char *ns, const char *nvs_key,
-                                      const char *build_val)
-{
-    char value[256] = {0};
-    bool found = false;
-
-    nvs_handle_t nvs;
-    if (nvs_open(ns, NVS_READONLY, &nvs) == ESP_OK) {
-        size_t len = sizeof(value);
-        if (nvs_get_str(nvs, nvs_key, value, &len) == ESP_OK) {
-            found = true;
-        }
-        nvs_close(nvs);
-    }
-
-    if (!found && build_val) {
-        strlcpy(value, build_val, sizeof(value));
-    }
-
-    cJSON_AddStringToObject(root, json_key, value);
-}
-
-static void json_add_effective_config_u16(cJSON *root, const char *json_key,
-                                          const char *ns, const char *nvs_key,
-                                          const char *build_val)
-{
-    char value[16] = {0};
-    bool found = false;
-
-    nvs_handle_t nvs;
-    if (nvs_open(ns, NVS_READONLY, &nvs) == ESP_OK) {
-        uint16_t port = 0;
-        if (nvs_get_u16(nvs, nvs_key, &port) == ESP_OK && port > 0) {
-            snprintf(value, sizeof(value), "%u", (unsigned)port);
-            found = true;
-        }
-        nvs_close(nvs);
-    }
-
-    if (!found && build_val) {
-        strlcpy(value, build_val, sizeof(value));
-    }
-
-    cJSON_AddStringToObject(root, json_key, value);
-}
 
 /* ── DNS hijack ─────────────────────────────────────────────────── */
 
@@ -146,7 +99,7 @@ static void dns_hijack_task(void *arg)
 static esp_err_t http_get_root(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, ONBOARD_HTML, sizeof(ONBOARD_HTML) - 1);
 }
 
@@ -209,25 +162,11 @@ static esp_err_t http_get_scan(httpd_req_t *req)
 
 static esp_err_t http_get_config(httpd_req_t *req)
 {
-    cJSON *root = cJSON_CreateObject();
+    cJSON *root = onboard_public_config();
     if (!root) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Cannot read configuration");
         return ESP_FAIL;
     }
-
-    json_add_effective_config(root, "ssid", MIMI_NVS_WIFI, MIMI_NVS_KEY_SSID, MIMI_SECRET_WIFI_SSID);
-    json_add_effective_config(root, "password", MIMI_NVS_WIFI, MIMI_NVS_KEY_PASS, MIMI_SECRET_WIFI_PASS);
-    json_add_effective_config(root, "api_key", MIMI_NVS_LLM, MIMI_NVS_KEY_API_KEY, MIMI_SECRET_API_KEY);
-    json_add_effective_config(root, "model", MIMI_NVS_LLM, MIMI_NVS_KEY_MODEL, MIMI_SECRET_MODEL);
-    json_add_effective_config(root, "provider", MIMI_NVS_LLM, MIMI_NVS_KEY_PROVIDER, MIMI_SECRET_MODEL_PROVIDER);
-    json_add_effective_config(root, "tg_token", MIMI_NVS_TG, MIMI_NVS_KEY_TG_TOKEN, MIMI_SECRET_TG_TOKEN);
-    json_add_effective_config(root, "feishu_app_id", MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_ID, MIMI_SECRET_FEISHU_APP_ID);
-    json_add_effective_config(root, "feishu_app_secret", MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_SECRET, MIMI_SECRET_FEISHU_APP_SECRET);
-    json_add_effective_config(root, "proxy_host", MIMI_NVS_PROXY, MIMI_NVS_KEY_PROXY_HOST, MIMI_SECRET_PROXY_HOST);
-    json_add_effective_config_u16(root, "proxy_port", MIMI_NVS_PROXY, MIMI_NVS_KEY_PROXY_PORT, MIMI_SECRET_PROXY_PORT);
-    json_add_effective_config(root, "proxy_type", MIMI_NVS_PROXY, MIMI_NVS_KEY_PROXY_TYPE, MIMI_SECRET_PROXY_TYPE);
-    json_add_effective_config(root, "search_key", MIMI_NVS_SEARCH, MIMI_NVS_KEY_API_KEY, MIMI_SECRET_SEARCH_KEY);
-    json_add_effective_config(root, "tavily_key", MIMI_NVS_SEARCH, MIMI_NVS_KEY_TAVILY_KEY, MIMI_SECRET_TAVILY_KEY);
 
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -237,70 +176,10 @@ static esp_err_t http_get_config(httpd_req_t *req)
     }
 
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     esp_err_t ret = httpd_resp_send(req, json, strlen(json));
     free(json);
     return ret;
-}
-
-/*
- * Sync one JSON string field into NVS.
- * - missing field: leave current NVS value unchanged
- * - empty string: erase current NVS value
- * - non-empty string: save/update current NVS value
- */
-static void nvs_sync_field(cJSON *root, const char *json_key,
-                           const char *ns, const char *nvs_key)
-{
-    cJSON *item = cJSON_GetObjectItem(root, json_key);
-    if (!item || !cJSON_IsString(item)) return;
-
-    nvs_handle_t nvs;
-    if (nvs_open(ns, NVS_READWRITE, &nvs) == ESP_OK) {
-        if (item->valuestring[0] == '\0') {
-            esp_err_t err = nvs_erase_key(nvs, nvs_key);
-            if (err == ESP_OK) {
-                ESP_LOGI(TAG, "Cleared %s/%s", ns, nvs_key);
-            } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-                ESP_LOGW(TAG, "Failed clearing %s/%s: %s", ns, nvs_key, esp_err_to_name(err));
-            }
-        } else {
-            nvs_set_str(nvs, nvs_key, item->valuestring);
-            ESP_LOGI(TAG, "Saved %s/%s", ns, nvs_key);
-        }
-        nvs_commit(nvs);
-        nvs_close(nvs);
-    }
-}
-
-static void nvs_sync_u16_field(cJSON *root, const char *json_key,
-                               const char *ns, const char *nvs_key)
-{
-    cJSON *item = cJSON_GetObjectItem(root, json_key);
-    if (!item || !cJSON_IsString(item)) return;
-
-    nvs_handle_t nvs;
-    if (nvs_open(ns, NVS_READWRITE, &nvs) == ESP_OK) {
-        if (item->valuestring[0] == '\0') {
-            esp_err_t err = nvs_erase_key(nvs, nvs_key);
-            if (err == ESP_OK) {
-                ESP_LOGI(TAG, "Cleared %s/%s", ns, nvs_key);
-            } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-                ESP_LOGW(TAG, "Failed clearing %s/%s: %s", ns, nvs_key, esp_err_to_name(err));
-            }
-        } else {
-            char *end = NULL;
-            unsigned long value = strtoul(item->valuestring, &end, 10);
-            if (end == item->valuestring || *end != '\0' || value > UINT16_MAX) {
-                ESP_LOGW(TAG, "Ignoring invalid %s value: %s", json_key, item->valuestring);
-            } else {
-                ESP_ERROR_CHECK(nvs_set_u16(nvs, nvs_key, (uint16_t)value));
-                ESP_LOGI(TAG, "Saved %s/%s", ns, nvs_key);
-            }
-        }
-        nvs_commit(nvs);
-        nvs_close(nvs);
-    }
 }
 
 static esp_err_t http_post_save(httpd_req_t *req)
@@ -328,39 +207,15 @@ static esp_err_t http_post_save(httpd_req_t *req)
         received += ret;
     }
 
-    cJSON *root = cJSON_Parse(buf);
+    esp_err_t result = onboard_apply_config(buf, total_len);
     free(buf);
-    if (!root) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+    if (result != ESP_OK) {
+        if (result == ESP_ERR_INVALID_ARG)
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid or empty configuration update");
+        else
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Storage error. Check settings.");
         return ESP_FAIL;
     }
-
-    /* WiFi (required) */
-    nvs_sync_field(root, "ssid",     MIMI_NVS_WIFI,   MIMI_NVS_KEY_SSID);
-    nvs_sync_field(root, "password", MIMI_NVS_WIFI,   MIMI_NVS_KEY_PASS);
-
-    /* LLM */
-    nvs_sync_field(root, "api_key",  MIMI_NVS_LLM,    MIMI_NVS_KEY_API_KEY);
-    nvs_sync_field(root, "model",    MIMI_NVS_LLM,    MIMI_NVS_KEY_MODEL);
-    nvs_sync_field(root, "provider", MIMI_NVS_LLM,    MIMI_NVS_KEY_PROVIDER);
-
-    /* Telegram */
-    nvs_sync_field(root, "tg_token", MIMI_NVS_TG,     MIMI_NVS_KEY_TG_TOKEN);
-
-    /* Feishu */
-    nvs_sync_field(root, "feishu_app_id",     MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_ID);
-    nvs_sync_field(root, "feishu_app_secret", MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_SECRET);
-
-    /* Proxy */
-    nvs_sync_field(root, "proxy_host", MIMI_NVS_PROXY, MIMI_NVS_KEY_PROXY_HOST);
-    nvs_sync_u16_field(root, "proxy_port", MIMI_NVS_PROXY, MIMI_NVS_KEY_PROXY_PORT);
-    nvs_sync_field(root, "proxy_type", MIMI_NVS_PROXY, MIMI_NVS_KEY_PROXY_TYPE);
-
-    /* Search */
-    nvs_sync_field(root, "search_key", MIMI_NVS_SEARCH, MIMI_NVS_KEY_API_KEY);
-    nvs_sync_field(root, "tavily_key", MIMI_NVS_SEARCH, MIMI_NVS_KEY_TAVILY_KEY);
-
-    cJSON_Delete(root);
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, "{\"ok\":true}", 11);
