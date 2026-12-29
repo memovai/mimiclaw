@@ -1,0 +1,105 @@
+{
+  "trials": 78,
+  "validation": [
+    {
+      "reference": 0,
+      "bits": 2,
+      "clip": 0.35,
+      "ridge": 10.0,
+      "parameter_bytes": 468,
+      "package_bytes": 532,
+      "correct": 8641,
+      "total": 10000
+    },
+    {
+      "reference": null,
+      "bits": 2,
+      "clip": 0.35,
+      "ridge": 10.0,
+      "parameter_bytes": 520,
+      "package_bytes": 584,
+      "correct": 8846,
+      "total": 10000
+    },
+    {
+      "reference": 0,
+      "bits": 3,
+      "clip": 0.6,
+      "ridge": 10.0,
+      "parameter_bytes": 693,
+      "package_bytes": 757,
+      "correct": 9598,
+      "total": 10000
+    },
+    {
+      "reference": null,
+      "bits": 3,
+      "clip": 0.6,
+      "ridge": 10.0,
+      "parameter_bytes": 770,
+      "package_bytes": 834,
+      "correct": 9557,
+      "total": 10000
+    },
+    {
+      "reference": 0,
+      "bits": 4,
+      "clip": 1.0,
+      "ridge": 10.0,
+      "parameter_bytes": 918,
+      "package_bytes": 982,
+      "correct": 9675,
+      "total": 10000
+    },
+    {
+      "reference": null,
+      "bits": 4,
+      "clip": 1.0,
+      "ridge": 0.1,
+      "parameter_bytes": 1020,
+      "package_bytes": 1084,
+      "correct": 9710,
+      "total": 10000
+    },
+    {
+      "reference": 0,
+      "bits": 6,
+      "clip": 1.0,
+      "ridge": 1.0,
+      "parameter_bytes": 1368,
+      "package_bytes": 1432,
+      "correct": 9751,
+      "total": 10000
+    },
+    {
+      "reference": null,
+      "bits": 6,
+      "clip": 1.0,
+      "ridge": 0.1,
+      "parameter_bytes": 1520,
+      "package_bytes": 1584,
+      "correct": 9749,
+      "total": 10000
+    },
+    {
+      "reference": 0,
+      "bits": 8,
+      "clip": 1.0,
+      "ridge": 0.1,
+      "parameter_bytes": 1818,
+      "package_bytes": 1882,
+      "correct": 9751,
+      "total": 10000
+    },
+    {
+      "reference": null,
+      "bits": 8,
+      "clip": 1.0,
+      "ridge": 0.1,
+      "parameter_bytes": 2020,
+      "package_bytes": 2084,
+      "correct": 9750,
+      "total": 10000
+    }
+  ]
+}

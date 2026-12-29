@@ -129,3 +129,5 @@ correct on the untouched test split, including a confusion matrix with true
 labels as rows. The 4,045-byte source size excludes the runtime. Latency and
 heap measurements are from an arm64 macOS host. USB hardware measurements
 and accuracy on freehand drawings remain unverified.
+
+See the [autonomous model building proposal](../docs/design/heuge-build.md) for the host parameter search experiment and planned deployment protocol.
