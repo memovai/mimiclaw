@@ -1,4 +1,5 @@
 #include "tool_get_time.h"
+#include "clock/clock_service.h"
 #include "mimi_config.h"
 #include "proxy/http_proxy.h"
 
@@ -48,10 +49,10 @@ static bool parse_and_set_time(const char *date_str, char *out, size_t out_size)
     setenv("TZ", MIMI_TIMEZONE, 1);
     tzset();
 
-    if (t < 0) return false;
+    if (!clock_service_valid(t)) return false;
 
     struct timeval tv = { .tv_sec = t };
-    settimeofday(&tv, NULL);
+    if (settimeofday(&tv, NULL) != 0) return false;
 
     /* Format in local time */
     struct tm local;
@@ -77,7 +78,7 @@ static esp_err_t fetch_time_via_proxy(char *out, size_t out_size)
         return ESP_ERR_HTTP_WRITE_DATA;
     }
 
-    char buf[1024];
+    char buf[1024] = {0};
     int total = 0;
     while (total < (int)sizeof(buf) - 1) {
         int n = proxy_conn_read(conn, buf + total, sizeof(buf) - 1 - total, 10000);
@@ -159,7 +160,13 @@ static esp_err_t fetch_time_direct(char *out, size_t out_size)
 
 esp_err_t tool_get_time_execute(const char *input_json, char *output, size_t output_size)
 {
-    ESP_LOGI(TAG, "Fetching current time...");
+    time_t now = time(NULL);
+    struct tm local;
+    if (clock_service_valid(now) && localtime_r(&now, &local)) {
+        return strftime(output, output_size, "%Y-%m-%d %H:%M:%S %Z (%A)", &local)
+               ? ESP_OK : ESP_ERR_NO_MEM;
+    }
+    ESP_LOGI(TAG, "Clock not ready, fetching HTTP date...");
 
     esp_err_t err;
     if (http_proxy_is_enabled()) {
