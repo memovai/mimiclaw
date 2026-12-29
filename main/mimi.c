@@ -26,6 +26,7 @@
 #include "proxy/http_proxy.h"
 #include "tools/tool_registry.h"
 #include "cron/cron_service.h"
+#include "clock/clock_service.h"
 #include "heartbeat/heartbeat.h"
 #include "skills/skill_loader.h"
 #include "onboard/wifi_onboard.h"
@@ -136,6 +137,7 @@ void app_main(void)
 
     /* Initialize subsystems */
     ESP_ERROR_CHECK(message_bus_init());
+    clock_service_init();
     ESP_ERROR_CHECK(memory_store_init());
     ESP_ERROR_CHECK(profile_store_init());
     ESP_ERROR_CHECK(event_log_init());
@@ -194,6 +196,7 @@ void app_main(void)
         /* Start network-dependent services */
         ESP_ERROR_CHECK(agent_loop_start());
         if (!MIMI_BENCHMARK_ENABLED) {
+            clock_service_start();
             ESP_ERROR_CHECK(telegram_bot_start());
             ESP_ERROR_CHECK(feishu_bot_start());
             cron_service_start();
