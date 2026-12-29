@@ -1,4 +1,5 @@
 #include "tools/tool_cron.h"
+#include "clock/clock_service.h"
 #include "cron/cron_service.h"
 #include "bus/message_bus.h"
 
@@ -76,6 +77,11 @@ esp_err_t tool_cron_add_execute(const char *input_json, char *output, size_t out
 
         /* Check if already in the past */
         time_t now = time(NULL);
+        if (!clock_service_valid(now)) {
+            snprintf(output, output_size, "Error: clock not synchronized. Call get_current_time and retry.");
+            cJSON_Delete(root);
+            return ESP_ERR_INVALID_STATE;
+        }
         if (job.at_epoch <= now) {
             snprintf(output, output_size, "Error: at_epoch %lld is in the past (now=%lld)",
                      (long long)job.at_epoch, (long long)now);
@@ -101,7 +107,10 @@ esp_err_t tool_cron_add_execute(const char *input_json, char *output, size_t out
     }
 
     /* Format success response */
-    if (job.kind == CRON_KIND_EVERY) {
+    if (job.kind == CRON_KIND_EVERY && !job.next_run) {
+        snprintf(output, output_size, "OK: Added recurring job '%s' (id=%s), every %lu seconds. Wall clock pending.",
+                 job.name, job.id, (unsigned long)job.interval_s);
+    } else if (job.kind == CRON_KIND_EVERY) {
         snprintf(output, output_size,
                  "OK: Added recurring job '%s' (id=%s), runs every %lu seconds. Next run at epoch %lld.",
                  job.name, job.id, (unsigned long)job.interval_s, (long long)job.next_run);

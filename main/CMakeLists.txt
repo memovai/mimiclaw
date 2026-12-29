@@ -19,6 +19,7 @@ idf_component_register(
         "cli/skill_version.c"
         "cli/offline_skill.c"
         "proxy/http_proxy.c"
+        "clock/clock_service.c"
         "cron/cron_service.c"
         "heartbeat/heartbeat.c"
         "tools/tool_registry.c"

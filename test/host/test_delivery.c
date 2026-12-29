@@ -67,6 +67,9 @@ esp_err_t message_bus_push_inbound(const mimi_msg_t *msg)
 }
 
 #include "channels/telegram/telegram_bot.c"
+/* Telegram advances time on each call. Cron polls here occur at one instant. */
+#undef esp_timer_get_time
+#define esp_timer_get_time() mock_time
 #define TAG cron_tag
 #include "cron/cron_service.c"
 #undef TAG
@@ -92,6 +95,24 @@ int main(void)
     capacity = 4;
     process_updates(batch);
     assert(persisted == 15 && s_update_offset == 15 && !strcmp(delivered, "abc"));
+
+    time_t synced = 1800000000;
+    cron_job_t once = {.kind=CRON_KIND_AT, .next_run=100};
+    assert(!job_due(&once, 500, 123));
+    assert(job_due(&once, synced, 124));
+    cron_job_t interval = {.kind=CRON_KIND_EVERY, .interval_s=60};
+    assert(!job_due(&interval, 0, 1000) && !interval.next_run);
+    assert(!job_due(&interval, synced, 1001000) && interval.next_run == synced + 59);
+    assert(!job_due(&interval, synced + 99999, 2001000));
+    assert(job_due(&interval, synced - 100, 60001000));
+    cron_job_t restored = {.kind=CRON_KIND_EVERY, .interval_s=600, .next_run=synced+30};
+    assert(!job_due(&restored, 1, 1000) && restored.next_run == synced+30);
+    assert(!job_due(&restored, synced, 2000) && restored.deadline_us == 30002000);
+    assert(job_due(&restored, synced, 30002000));
+    restored = (cron_job_t){.kind=CRON_KIND_EVERY, .interval_s=30, .next_run=synced+10};
+    assert(!job_due(&restored, 1, 1000));
+    assert(job_due(&restored, 31, 30001000));
+    puts("Clock gating, interval continuity and restart reconciliation: PASS");
 
     s_job_count = 3;
     s_jobs[0] = (cron_job_t){.enabled=true, .kind=CRON_KIND_AT, .next_run=1,
