@@ -362,8 +362,8 @@ app_main()
   ├── agent_loop_init()
   ├── serial_cli_init()             Start REPL (works without WiFi)
   │
-  ├── wifi_manager_start()          Connect using build-time credentials
-  │   └── wifi_manager_wait_connected(30s)
+  ├── wifi_manager_start()          Use NVS or build-time credentials
+  │   └── Wait for first IP, retry indefinitely if configured
   │
   └── [if WiFi connected]
       ├── telegram_bot_start()      Launch tg_poll task (Core 0)
