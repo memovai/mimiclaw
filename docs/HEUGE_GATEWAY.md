@@ -9,7 +9,7 @@
 
 ## 1. Keep the existing model connection
 
-Standard firmware advertises `heuge_build`, `heuge_fit` and `heuge_run` to the existing
+Standard firmware advertises `heuge_observe`, `heuge_build`, `heuge_fit` and `heuge_run` to the existing
 [model adapter](MODEL_SETUP.md) when `lua_tools on` is active. Use any configured
 Anthropic, Gemini or OpenAI-compatible model that supports function calls.
 No desktop bridge is needed. The benchmark tool list remains unchanged.
@@ -47,6 +47,18 @@ each. The two-byte parameter string is returned to the caller. Nothing is
 persisted or actuated. To recognize a digit send model `mnist` and 784
 row-major hex pixels. See [input formats](../heuge/README.md). These endpoints
 accept only bundled models. There is no HTTP package upload or code execution.
+
+### Learn from confirmed observations
+
+```sh
+curl -fsS "$BASE/v1/heuge/observe" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"task":"light","sample":"8d01"}'
+```
+
+Each successful call appends one confirmed event. Use a stable task ID.
+See [chronological discovery](../heuge/README.md#discover-rules-from-confirmed-events)
+for the evidence required before local review. Use direct calls for private
+events. Models can see data included in chat.
 
 ### Request a rule comparison
 

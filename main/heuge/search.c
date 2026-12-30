@@ -26,11 +26,22 @@ typedef struct {
 static atomic_uint current;
 static uint32_t previous;
 static atomic_flag gate = ATOMIC_FLAG_INIT;
-static struct {
+typedef struct {
     candidate_t choices[2];
     int winner, counts[2], trials;
     uint32_t train_id, valid_id;
-} pending;
+    char task[17];
+    uint32_t shadow_id;
+    int shadow[2], totals[2];
+} proposal_t;
+static proposal_t pending;
+#define STREAMS 4
+typedef struct {
+    char name[17], rows[81];
+    int count;
+    proposal_t candidate;
+} stream_t;
+static stream_t streams[STREAMS];
 
 static uint32_t pack(rule_t r)
 {
@@ -71,6 +82,7 @@ void heuge_restore(void)
 {
     // Before registering any callers. Only approved records survive boot.
     memset(&pending, 0, sizeof(pending));
+    memset(streams, 0, sizeof(streams));
     previous = 0;
     atomic_store(&current, 0);
 #if defined(ESP_PLATFORM) || defined(HEUGE_TEST_NVS)
@@ -196,22 +208,32 @@ static void report(char *out, size_t size)
              "\"trials\":%d,\"classes\":[%d,%d],\"threshold\":[%d,%d],\"interval\":[%d,%d]}",
              c->rule.hi ? "interval" : "threshold", params, pending.trials, pending.counts[0],
              pending.counts[1], a->correct[0], a->correct[1], b->correct[0], b->correct[1]);
+    if (pending.task[0]) {
+        size_t n = strlen(out) - 1;
+        snprintf(out + n, size - n, ",\"task\":\"%s\",\"shadow\":[%d,%d],\"shadow_classes\":[%d,%d]}",
+                 pending.task, pending.shadow[0], pending.shadow[1], pending.totals[0],
+                 pending.totals[1]);
+    }
 }
 
-static const char *propose(const char *train, const char *valid)
+static const char *select_rule(const char *train, const char *valid, proposal_t *result, int min_count)
 {
     split_t split;
     uint32_t a, b;
     candidate_t choices[2] = {0};
     if (!parse(train, &split, &a))
         return "invalid_samples";
+    if (split.count[0] < min_count || split.count[1] < min_count)
+        return "insufficient_classes";
     int trials = optimize(&split, choices);
     if (!parse(valid, &split, &b))
         return "invalid_samples";
     if (a == b)
         return "reused_split";
-    if (pending.trials)
-        return pending.train_id == a && pending.valid_id == b ? NULL : "review_pending";
+    if (split.count[0] < min_count || split.count[1] < min_count)
+        return "insufficient_classes";
+    if (result->trials)
+        return result->train_id == a && result->valid_id == b ? NULL : "review_pending";
     evaluate(&choices[0], &split, true);
     evaluate(&choices[1], &split, true);
     int winner = choices[1].score > choices[0].score;
@@ -219,13 +241,121 @@ static const char *propose(const char *train, const char *valid)
         return "no_fit";
     if (pack(choices[winner].rule) == atomic_load(&current))
         return "already_active";
-    pending.winner = winner;
-    pending.train_id = a;
-    pending.valid_id = b;
-    pending.trials = trials;
-    memcpy(pending.choices, choices, sizeof(choices));
-    memcpy(pending.counts, split.count, sizeof(split.count));
+    result->winner = winner;
+    result->train_id = a;
+    result->valid_id = b;
+    result->trials = trials;
+    memcpy(result->choices, choices, sizeof(choices));
+    memcpy(result->counts, split.count, sizeof(split.count));
     return NULL;
+}
+
+// All accesses are under gate. Keep the first twelve observations frozen
+// while the next eight arrive. Neither predictions nor messages enter here.
+static bool valid_task(const char *task)
+{
+    return task && task[0] >= 'a' && task[0] <= 'z' && strlen(task) <= 16 &&
+           strspn(task, "abcdefghijklmnopqrstuvwxyz0123456789_-") == strlen(task);
+}
+
+static const char *collect(const char *task, const char *sample, char *out, size_t size)
+{
+    if (!valid_task(task) || !sample || strlen(sample) != 4 ||
+        strspn(sample, "0123456789abcdefABCDEF") != 4 || sample[2] != '0' || sample[3] > '1')
+        return "invalid_observation";
+    stream_t *s = NULL;
+    for (size_t i = 0; i < STREAMS; i++) {
+        if (!strcmp(streams[i].name, task)) {
+            s = &streams[i];
+            break;
+        }
+        if (!streams[i].name[0] && !s)
+            s = &streams[i];
+    }
+    if (!s)
+        return "history_full";
+    if (pending.trials && (s->count == 19 || !strcmp(pending.task, task)))
+        return "review_pending";
+    strcpy(s->name, task);
+    memcpy(s->rows + 4 * s->count++, sample, 4);
+    s->rows[4 * s->count] = 0;
+    const char *reason = NULL;
+    if (s->count == 12) {
+        char train[33] = {0};
+        memcpy(train, s->rows, 32);
+        reason = select_rule(train, s->rows + 32, &s->candidate, 2);
+    } else if (s->count == 20) {
+        proposal_t *p = &s->candidate;
+        split_t test;
+        candidate_t next = {.rule = p->choices[p->winner].rule},
+                    old = {.rule = unpack(atomic_load(&current))};
+        if (!parse(s->rows + 48, &test, &p->shadow_id) || test.count[0] < 2 || test.count[1] < 2)
+            reason = "insufficient_classes";
+        else if (p->shadow_id == p->train_id)
+            reason = "reused_split";
+        else {
+            evaluate(&next, &test, true);
+            evaluate(&old, &test, false);
+            if (pack(next.rule) == atomic_load(&current))
+                reason = "already_active";
+            else if (next.score < old.score || 4 * next.correct[0] < 3 * test.count[0] ||
+                     4 * next.correct[1] < 3 * test.count[1])
+                reason = "shadow_failed";
+            else {
+                strcpy(p->task, task);
+                for (int i = 0; i < 2; i++) {
+                    p->shadow[i] = next.correct[i];
+                    p->totals[i] = test.count[i];
+                }
+                pending = *p;
+                memset(s, 0, sizeof(*s));
+                report(out, size);
+                return NULL;
+            }
+        }
+    }
+    if (reason) {
+        // Keep the newest eight for training. Require fresh validation and shadow data.
+        memmove(s->rows, s->rows + 4 * (s->count - 8), 32);
+        memset(s->rows + 32, 0, sizeof(s->rows) - 32);
+        s->count = 8;
+        memset(&s->candidate, 0, sizeof(s->candidate));
+    }
+    snprintf(out, size,
+             "{\"task\":\"%s\",\"state\":\"%s\",\"samples\":%d,\"remaining\":%d,\"reason\":\"%s\"}",
+             task, s->count >= 12 ? "shadow" : "collecting", s->count,
+             (s->count >= 12 ? 20 : 12) - s->count, reason ? reason : "");
+    return NULL;
+}
+
+int heuge_observe(const char *task, const char *sample, char *out, size_t size)
+{
+    if (!out || size < 256)
+        return 1;
+    if (atomic_flag_test_and_set(&gate)) {
+        snprintf(out, size, "{\"error\":\"busy\"}");
+        return 1;
+    }
+    const char *err = collect(task, sample, out, size);
+    if (err)
+        snprintf(out, size, "{\"error\":\"%s\"}", err);
+    atomic_flag_clear(&gate);
+    return err != NULL;
+}
+
+static void history(void)
+{
+    const char *sep = "";
+    printf("HEUGE {\"history\":[");
+    for (size_t i = 0; i < STREAMS; i++) {
+        stream_t *s = &streams[i];
+        if (!s->name[0])
+            continue;
+        printf("%s{\"task\":\"%s\",\"samples\":%d,\"state\":\"%s\"}", sep, s->name, s->count,
+               s->count >= 12 ? "shadow" : "collecting");
+        sep = ",";
+    }
+    puts("]}");
 }
 
 int heuge_build(const char *train, const char *valid, char *out, size_t size)
@@ -236,7 +366,7 @@ int heuge_build(const char *train, const char *valid, char *out, size_t size)
         snprintf(out, size, "{\"error\":\"busy\"}");
         return 1;
     }
-    const char *error = propose(train, valid);
+    const char *error = pending.task[0] ? "review_pending" : select_rule(train, valid, &pending, 1);
     if (error)
         snprintf(out, size, "{\"error\":\"%s\"}", error);
     else
@@ -262,7 +392,7 @@ static const char *review(const char *params, const char *holdout)
     uint32_t id;
     if (!parse(holdout, &test, &id))
         return "invalid_samples";
-    if (id == pending.train_id || id == pending.valid_id)
+    if (id == pending.train_id || id == pending.valid_id || (pending.task[0] && id == pending.shadow_id))
         return "reused_split";
     candidate_t next = {.rule = r}, old = {.rule = unpack(atomic_load(&current))};
     evaluate(&next, &test, true);
@@ -281,7 +411,21 @@ int heuge_owner(int argc, char **argv)
         return 1;
     }
     const char *err = NULL;
-    if (argc == 4 && !strcmp(argv[1], "approve"))
+    if (argc == 2 && !strcmp(argv[1], "history")) {
+        history();
+        atomic_flag_clear(&gate);
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "forget")) {
+        err = "unknown_task";
+        for (size_t i = 0; i < STREAMS; i++) {
+            if (valid_task(argv[2]) && !strcmp(argv[2], streams[i].name)) {
+                memset(&streams[i], 0, sizeof(streams[i]));
+                err = NULL;
+                break;
+            }
+        }
+    } else if (argc == 4 && !strcmp(argv[1], "approve"))
         err = review(argv[2], argv[3]);
     else if (argc == 3 && !strcmp(argv[1], "reject"))
         err = review(argv[2], NULL);
@@ -295,7 +439,7 @@ int heuge_owner(int argc, char **argv)
     } else if (argc != 2 || strcmp(argv[1], "status"))
         err = "usage";
     if (!err) {
-        char params[7] = "", details[192] = "null";
+        char params[7] = "", details[256] = "null";
         heuge_active(params);
         if (pending.trials)
             report(details, sizeof(details));

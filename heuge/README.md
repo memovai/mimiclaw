@@ -6,6 +6,64 @@ sources and run the same C entry point with the repository's Lua 5.4.8.
 MNIST is the first example. Training, drawing and dataset scoring live under
 [models/mnist](models/mnist) and are optional.
 
+## Discover rules from confirmed events
+
+Try the synthetic history locally. No board, model account or network is needed.
+
+```sh
+bash heuge/build.sh
+python3 experiments/heuge/discover.py experiments/heuge/example-history.csv
+```
+
+The CSV header is `seq,task,reading,label`. Use increasing integer sequence
+numbers per task, decimal uint8 readings and confirmed labels 0 or 1. Give
+each sensor and label meaning a separate stable task name, up to 16 lowercase
+ASCII letters, digits, underscores or hyphens, starting with a letter.
+Replay at most four tasks per file. Preserve chronological order.
+
+The host freezes the first successful proposal per task and uses the bundled
+Lua model to check every later event. The example's `light` passes all eight
+later checks. The `drift` task fails all eight despite passing initial checks.
+A review recommendation requires at least two later events per class and
+75% correct in each class. These are screening defaults for small samples.
+The command has no board access, leaves no pending state and prints aggregate
+evidence. The nested proposal captures the simulated pending result.
+
+### Collect on the device
+
+Enable Lua tools. Send each confirmed event once, using any one interface.
+
+- Use `heuge observe light 8d01` on USB for reading 141 with label 1.
+- Call `local ok, json = heuge.observe("light", "8d01")` from a Lua skill.
+- Send `{"op":"observe","task":"light","sample":"8d01"}` to the JSONL harness.
+- Call `heuge_observe` through the model or POST the same task and sample
+  fields to the [paired API](../docs/HEUGE_GATEWAY.md).
+
+Only log a known outcome. Predictions, GPIO reads without labels and chat
+history are never harvested automatically. Live events lack sequence numbers,
+so retransmitting a successful request counts twice. On `review_pending` or
+`busy` the event was not accepted. Retry after resolving the conflict.
+
+| Events per task | Action |
+|---|---|
+| 1–8 | Collect training data |
+| 9–12 | Validate both families and freeze the winner |
+| 13–20 | Score the frozen rule on later labels without changing live behavior |
+
+Each stage requires at least two examples of each class. Shadow evaluation
+requires 75% correct per class and no loss in balanced accuracy against the
+active slot. On failure, the latest eight events become the next training
+set. Four new validation events and eight new shadow events are needed.
+On success, the device discards that stream and requests review. Check
+`heuge status` and supply a fresh private holdout as described below.
+There is one global active slot and one pending slot across tasks. Approval
+affects every skill calling `active`. Check that the task matches those skills.
+
+Run `heuge history` on USB to see counts and phases. Clear a stream with
+`heuge forget light`. Reject an existing proposal separately. Four streams
+fit in RAM. No observations are evicted to make room for a fifth task.
+A restart clears streams and pending proposals. Approved parameters persist.
+
 ## Search and approve a sensor rule
 
 Use one uint8 reading and a binary label per example. Encode both bytes as

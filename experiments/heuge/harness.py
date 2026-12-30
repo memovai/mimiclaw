@@ -37,13 +37,23 @@ class Harness:
             return {"error": "invalid_request"}
         if req.get("op") == "list":
             command = "heuge list"
+        elif req.get("op") in ("observe", "forget"):
+            task = req.get("task")
+            if not isinstance(task, str) or not re.fullmatch("[a-z][a-z0-9_-]{0,15}", task):
+                return {"error": "invalid_task"}
+            command = "heuge " + req["op"] + " " + task
+            if req["op"] == "observe":
+                sample = req.get("sample")
+                if not isinstance(sample, str) or not re.fullmatch("[a-fA-F0-9]{2}0[01]", sample):
+                    return {"error": "invalid_observation"}
+                command += " " + sample
         elif req.get("op") in ("fit", "build"):
             parts = [req.get("train"), req.get("valid")]
             if not all(isinstance(v, str) and re.fullmatch(r"(?:[a-fA-F0-9]{2}0[01]){1,256}", v)
                        for v in parts):
                 return {"error": "invalid_samples"}
             command = "heuge " + req["op"] + " " + " ".join(parts)
-        elif req.get("op") in ("rollback", "status"):
+        elif req.get("op") in ("rollback", "status", "history"):
             command = "heuge " + req["op"]
         elif req.get("op") in ("approve", "reject"):
             params = req.get("params")

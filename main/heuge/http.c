@@ -77,6 +77,7 @@ esp_err_t heuge_http_register(httpd_handle_t server)
     const httpd_uri_t routes[] = {
         {.uri="/v1/heuge/fit", .method=HTTP_POST, .handler=handle, .user_ctx=(void *)&heuge_fit_tool},
         {.uri="/v1/heuge/run", .method=HTTP_POST, .handler=handle, .user_ctx=(void *)&heuge_run_tool},
+        {.uri="/v1/heuge/observe", .method=HTTP_POST, .handler=handle, .user_ctx=(void *)&heuge_observe_tool},
         {.uri="/v1/heuge/build", .method=HTTP_POST, .handler=handle, .user_ctx=(void *)&heuge_build_tool},
     };
     for (size_t i = 0; i < sizeof(routes)/sizeof(routes[0]); i++) {

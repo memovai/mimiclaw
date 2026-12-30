@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-// Both tools take exactly two scalar fields. Reject nesting before parsing
+// All Heuge tools take exactly two scalar fields. Reject nesting before parsing
 // so model input cannot produce deep recursion on the device stack.
 static cJSON *model_args(const char *input)
 {
@@ -112,4 +112,27 @@ const mimi_tool_t heuge_run_tool = {
         "\"model\":{\"type\":\"string\"},\"input\":{\"type\":\"string\"}},"
         "\"required\":[\"model\",\"input\"],\"additionalProperties\":false}",
     .execute = run_tool,
+};
+
+static esp_err_t observe_tool(const char *input, char *output, size_t size)
+{
+    if (!input || !output) return ESP_ERR_INVALID_ARG;
+    if (size < 256) return ESP_ERR_NO_MEM;
+    cJSON *root = model_args(input);
+    const cJSON *task = cJSON_GetObjectItemCaseSensitive(root, "task");
+    const cJSON *sample = cJSON_GetObjectItemCaseSensitive(root, "sample");
+    int error = heuge_observe(cJSON_GetStringValue(task), cJSON_GetStringValue(sample), output, size);
+    cJSON_Delete(root);
+    return error ? ESP_ERR_INVALID_ARG : ESP_OK;
+}
+
+const mimi_tool_t heuge_observe_tool = {
+    .name = "heuge_observe",
+    .description = "Only when asked to log confirmed labels, record one new observation per event. "
+        "Use a stable lowercase task ID (1-16 chars) and sample (two hex reading digits then 00 or 01). "
+        "Never invent labels, train on predictions or replay history. Report pending proposals for USB review.",
+    .input_schema_json = "{\"type\":\"object\",\"properties\":{"
+        "\"task\":{\"type\":\"string\"},\"sample\":{\"type\":\"string\"}},"
+        "\"required\":[\"task\",\"sample\"],\"additionalProperties\":false}",
+    .execute = observe_tool,
 };

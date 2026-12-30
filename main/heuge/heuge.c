@@ -177,6 +177,14 @@ int heuge_command(int argc, char **argv)
         puts("HEUGE {\"staged\":false}");
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "observe")) {
+        char out[256];
+        int status = heuge_observe(argv[2], argv[3], out, sizeof(out));
+        printf("HEUGE %s\n", out);
+        return status;
+    }
+    if (argc >= 2 && (!strcmp(argv[1], "history") || !strcmp(argv[1], "forget")))
+        return heuge_owner(argc, argv);
     if (argc == 4 && !strcmp(argv[1], "build")) {
         char out[192];
         int status = heuge_build(argv[2],argv[3],out,sizeof(out));

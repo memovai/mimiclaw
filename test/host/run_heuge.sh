@@ -20,3 +20,4 @@ touch "$out/nvs.h"
 cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I"$out" -Itest/host/shim -Imain test/host/test_search_store.c -o "$out/test_store"
 "$out/test_store"
+PYTHONPATH=experiments/heuge python3 test/host/test_discover.py "$out/host"

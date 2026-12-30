@@ -16,7 +16,7 @@ def decide(backend, prompt, model):
     calls.append(backend)
     assert token not in prompt and "available" in prompt
     return dict(kind="heuge_fit", text="", train="0000ff01", valid="1200ee01",
-                model="", input="")
+                model="", input="", task="", sample="")
 
 
 def post(path, payload, password=token):
@@ -45,8 +45,11 @@ with Harness(host=sys.argv[1]) as runner:
             assert post("heuge/list", {"op": "stage"})[1]["models"]
             assert post("heuge/fit", {"train": "bad"})[0] == 400
             samples = {"train": "0000ff01", "valid": "1200ee01"}
-            for op in ("approve", "reject", "rollback", "status"):
+            for op in ("forget", "history", "approve", "reject", "rollback", "status"):
                 assert post("heuge/" + op, {})[0] == 404
+            event = dict(task="temp", sample="1000")
+            assert post("heuge/observe", event)[1]["samples"] == 1
+            assert post("heuge/observe", dict(event, task="x\nrestart"))[0] == 400
             status, proposal = post("heuge/build", dict(samples, op="approve"))
             assert status == 200 and proposal["state"] == "pending"
             assert not runner.request(dict(op="status"))["active"]
@@ -77,6 +80,12 @@ with Harness(host=sys.argv[1]) as runner:
             response = chat(request, "codex", None, propose)
             fn = response["choices"][0]["message"]["tool_calls"][0]["function"]
             assert fn["name"] == "heuge_build" and json.loads(fn["arguments"]) == samples
+            request["tools"][0]["function"]["name"] = "heuge_observe"
+            def observe(*args):
+                return dict(decide(*args), kind="heuge_observe", **event)
+            response = chat(request, "codex", None, observe)
+            fn = response["choices"][0]["message"]["tool_calls"][0]["function"]
+            assert fn["name"] == "heuge_observe" and json.loads(fn["arguments"]) == event
         finally:
             server.shutdown()
             thread.join()
