@@ -6,6 +6,107 @@ sources and run the same C entry point with the repository's Lua 5.4.8.
 MNIST is the first example. Training, drawing and dataset scoring live under
 [models/mnist](models/mnist) and are optional.
 
+## Discover rules from confirmed events
+
+Try the synthetic history locally. No board, model account or network is needed.
+
+```sh
+bash heuge/build.sh
+python3 experiments/heuge/discover.py experiments/heuge/example-history.csv
+```
+
+The CSV header is `seq,task,reading,label`. Use increasing integer sequence
+numbers per task, decimal uint8 readings and confirmed labels 0 or 1. Give
+each sensor and label meaning a separate stable task name, up to 16 lowercase
+ASCII letters, digits, underscores or hyphens, starting with a letter.
+Replay at most four tasks per file. Preserve chronological order.
+
+The host freezes the first successful proposal per task and uses the bundled
+Lua model to check every later event. The example's `light` passes all eight
+later checks. The `drift` task fails all eight despite passing initial checks.
+A review recommendation requires at least two later events per class and
+75% correct in each class. These are screening defaults for small samples.
+The command has no board access, leaves no pending state and prints aggregate
+evidence. The nested proposal captures the simulated pending result.
+
+### Collect on the device
+
+Enable Lua tools. Send each confirmed event once, using any one interface.
+
+- Use `heuge observe light 8d01` on USB for reading 141 with label 1.
+- Call `local ok, json = heuge.observe("light", "8d01")` from a Lua skill.
+- Send `{"op":"observe","task":"light","sample":"8d01"}` to the JSONL harness.
+- Call `heuge_observe` through the model or POST the same task and sample
+  fields to the [paired API](../docs/HEUGE_GATEWAY.md).
+
+Only log a known outcome. Predictions, GPIO reads without labels and chat
+history are never harvested automatically. Live events lack sequence numbers,
+so retransmitting a successful request counts twice. On `review_pending` or
+`busy` the event was not accepted. Retry after resolving the conflict.
+
+| Events per task | Action |
+|---|---|
+| 1–8 | Collect training data |
+| 9–12 | Validate both families and freeze the winner |
+| 13–20 | Score the frozen rule on later labels without changing live behavior |
+
+Each stage requires at least two examples of each class. Shadow evaluation
+requires 75% correct per class and no loss in balanced accuracy against the
+active slot. On failure, the latest eight events become the next training
+set. Four new validation events and eight new shadow events are needed.
+On success, the device discards that stream and requests review. Check
+`heuge status` and supply a fresh private holdout as described below.
+There is one global active slot and one pending slot across tasks. Approval
+affects every skill calling `active`. Check that the task matches those skills.
+
+Run `heuge history` on USB to see counts and phases. Clear a stream with
+`heuge forget light`. Reject an existing proposal separately. Four streams
+fit in RAM. No observations are evicted to make room for a fifth task.
+A restart clears streams and pending proposals. Approved parameters persist.
+
+## Search and approve a sensor rule
+
+Use one uint8 reading and a binary label per example. Encode both bytes as
+hex, for example `8001` for reading 128 with label 1. Supply 2–256 examples
+with both classes in each split. Keep the owner's test set out of chat.
+
+Run these synthetic examples on a trusted serial console or in one session
+of `build/heuge/host`. Enable Lua tools on the board first.
+
+```
+heuge build 00008001ff00 10007001ef00
+heuge status
+heuge run interval 40c00080
+heuge approve 40c000 20009001df00
+heuge run active 80
+heuge rollback
+```
+
+The training search tests midpoints between distinct readings, considering
+both label directions for each threshold and bounded interval. It scores
+at most 65,280 alternatives, breaking training ties by wider minimum gap.
+Validation compares the two finalists by mean per-class accuracy. Each class
+must have more than half correct. A tie favors the two-byte threshold.
+The three-byte interval stores lower bound (inclusive), upper bound
+(exclusive) and inversion flag. Here `40c000` predicts 1 from 64 through 191.
+The report gives validation totals in `classes` and correct counts per
+finalist in label order [0, 1]. An unavailable finalist gets [0, 0].
+
+A single pending request lives in RAM. Repeat the same build to inspect it
+or use `heuge reject 40c000` to clear it. Approval requires the exact displayed
+parameters and a separate holdout. It enforces the same majority gate and
+rejects a drop in mean per-class accuracy against the active rule. A failed
+score discards the candidate. Histogram fingerprints catch identical splits
+even after shuffling. They cannot detect partial overlap or prove independence.
+The tiny example demonstrates the workflow. Use representative data for deployment.
+
+The board stores the active rule and one prior rule in NVS. Rollback consumes
+the prior version or clears the active slot if none exists. The desktop runner
+loses all state at exit. Use `heuge.run("active", "80")` in offline Lua after
+approval. The trusted local JSONL harness also accepts build, status, approve,
+reject and rollback operations. Keep that channel private. HTTP and chat can
+propose and predict only. MNIST retains its separate trial workflow.
+
 ## Run locally
 
 From the repository root, use Python 3.10+, Bash and a C compiler. Linux hosts need OpenSSL development headers or IDF_PATH set to ESP-IDF 5.5.2. The host
@@ -192,3 +293,6 @@ heap measurements are from an arm64 macOS host. USB hardware measurements
 and accuracy on freehand drawings remain unverified.
 
 See the [autonomous model building proposal](../docs/design/heuge-build.md) for the host parameter search experiment and planned deployment protocol.
+
+The [Heuge HTTP and chat guide](../docs/HEUGE_GATEWAY.md) covers direct
+board inference, the optional desktop bridge and a live Codex example.

@@ -200,9 +200,9 @@ mimi> clear_proxy                    # 清除代理
 ```
 mimi> wifi_set MySSID MyPassword   # 换 WiFi
 mimi> set_tg_token 123456:ABC...   # 换 Telegram Bot Token
-mimi> set_api_key sk-ant-api03-... # 换 API Key（Anthropic 或 OpenAI）
-mimi> set_model_provider openai    # 切换提供商（anthropic|openai）
-mimi> set_model gpt-4o             # 换模型
+mimi> model_use openai gpt-6.3-astra
+mimi> set_api_key <key>
+mimi> llm_info
 mimi> set_proxy 192.168.1.83 7897  # 设置代理
 mimi> clear_proxy                  # 清除代理
 mimi> set_search_key BSA...        # 设置 Brave Search API Key
@@ -210,6 +210,8 @@ mimi> set_tavily_key tvly-...      # 设置 Tavily API Key（优先）
 mimi> config_show                  # 查看所有配置（脱敏显示）
 mimi> config_reset                 # 重置连接配置，保留 Telegram 主人绑定和离线任务
 ```
+
+支持 Anthropic、Gemini 和自定义 HTTPS 网关。先选择模型和地址，再在私密终端输入密钥。详见[模型接入与本地模拟](docs/MODEL_SETUP.md)。
 
 **调试与运维：**
 
@@ -269,6 +271,12 @@ idf.py -p /dev/cu.usbserial-110 monitor
 ## 在设备上体验
 
 [Heuge 离线模型系统](heuge/README.md)让 Lua 技能和串口 harness 共用板端模型。第一个示例是 MNIST 手写数字识别。运行 `bash heuge/build.sh` 和 `python3 heuge/models/mnist/demo.py` 即可在电脑上试画。
+
+[Heuge 任务发现](heuge/README.md#discover-rules-from-confirmed-events)可以按任务积累带真实标签的读数，自动训练并用后续数据检验规则。运行 `bash heuge/build.sh`，再运行 `python3 experiments/heuge/discover.py experiments/heuge/example-history.csv` 即可离线回放示例。结果中，`light` 通过后续验证，建议审批。 `drift` 因预测失准被标记为数据漂移。
+
+单路传感器二分类可调用 `heuge_build` 自动比较阈值和区间规则。设备所有者在串口用独立样本验收后，Lua 就能用 `heuge.run("active", "80")` 离线预测。参见[构建、审批和回滚示例](heuge/README.md#search-and-approve-a-sensor-rule)。
+
+[Heuge 接入指南](docs/HEUGE_GATEWAY.md)介绍板端 HTTP 拟合与推理、已有模型 API 的工具调用，以及可选的 Codex、Claude Code 和 Ollama 网关。
 
 在私密 USB 串口里运行 `doctor` 查看本地诊断，运行 `pair` 获取配网热点密码和设备令牌。两者每次重启都会更换。[管理页面](docs/WIFI_ONBOARDING_AP.md)和 WebSocket 使用明文传输，只在可信网络使用。
 

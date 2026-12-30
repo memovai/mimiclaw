@@ -185,9 +185,9 @@ Connect via serial to configure or debug. **Config commands** let you change set
 ```
 mimi> wifi_set MySSID MyPassword   # change WiFi network
 mimi> set_tg_token 123456:ABC...   # change Telegram bot token
-mimi> set_api_key sk-ant-api03-... # change API key (Anthropic or OpenAI)
-mimi> set_model_provider openai    # switch provider (anthropic|openai)
-mimi> set_model gpt-4o             # change LLM model
+mimi> model_use openai gpt-6.3-astra
+mimi> set_api_key <key>
+mimi> llm_info
 mimi> set_proxy 127.0.0.1 7897  # set HTTP proxy
 mimi> clear_proxy                  # remove proxy
 mimi> set_search_key BSA...        # set Brave Search API key
@@ -195,6 +195,8 @@ mimi> set_tavily_key tvly-...      # set Tavily API key (preferred)
 mimi> config_show                  # show all config (masked)
 mimi> config_reset                 # reset connections, keep Telegram owner and offline job
 ```
+
+[Model setup](docs/MODEL_SETUP.md) covers Anthropic, Gemini and custom HTTPS gateways. Set the destination before entering its key in a private terminal.
 
 **Debug & maintenance:**
 
@@ -254,6 +256,10 @@ idf.py -p /dev/cu.usbserial-110 monitor
 ## On the board
 
 [Heuge](heuge/README.md) runs offline models from Lua skills and the serial harness. Try its MNIST drawing pad locally with `bash heuge/build.sh` followed by `python3 heuge/models/mnist/demo.py`.
+
+[Heuge can learn a sensor rule](heuge/README.md#discover-rules-from-confirmed-events) from confirmed labels, check it against later readings and request owner approval before activation. After building the host runner, try `python3 experiments/heuge/discover.py experiments/heuge/example-history.csv`. The offline demo recommends `light` for review and flags `drift` after its predictions stop matching the labels.
+
+[Heuge API and local gateway](docs/HEUGE_GATEWAY.md) covers offline board HTTP, native model tools and optional Codex, Claude Code and Ollama adapters.
 
 Use a private USB console to run `doctor` for local diagnostics or `pair` for the setup Wi-Fi password and device token. Both credentials change on reboot. Use [settings and WebSocket](docs/WIFI_ONBOARDING_AP.md) only on trusted networks because traffic is unencrypted.
 

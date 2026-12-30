@@ -1,4 +1,5 @@
 #include "heuge.h"
+#include "search.h"
 #include "mimi_lua.h"
 #include "lauxlib.h"
 #include "esp_console.h"
@@ -40,9 +41,25 @@ static int fit(lua_State *L)
     return 3;
 }
 
+static int observe(lua_State *L)
+{
+    size_t n, m;
+    const char *task = luaL_checklstring(L, 1, &n);
+    const char *sample = luaL_checklstring(L, 2, &m);
+    if (n != strlen(task) || m != strlen(sample) || !tool_registry_lua_enabled())
+        return luaL_error(L, "invalid observation or Lua disabled");
+    char out[256];
+    int status = heuge_observe(task, sample, out, sizeof(out));
+    lua_pushboolean(L, !status);
+    lua_pushstring(L, out);
+    return 2;
+}
+
 static int open_heuge(lua_State *L)
 {
     lua_newtable(L);
+    lua_pushcfunction(L, observe);
+    lua_setfield(L, -2, "observe");
     lua_pushcfunction(L, fit);
     lua_setfield(L, -2, "fit_threshold");
     lua_pushcfunction(L, run);
@@ -61,8 +78,9 @@ static int command(int argc, char **argv)
 
 void heuge_register(void)
 {
+    heuge_restore();
     const esp_console_cmd_t cmd = {
-        .command = "heuge", .help = "heuge list | run <model> <hex> | fit <train> <valid> | stage <hex> | discard", .func = command
+        .command = "heuge", .help = "heuge list | run <model> <hex> | fit/build <train> <valid> | observe <task> <sample> | history | forget <task> | status | approve <params> <holdout> | reject <params> | rollback | stage/trial/discard", .func = command
     };
     ESP_ERROR_CHECK(mimi_lua_register_module("heuge", open_heuge));
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));

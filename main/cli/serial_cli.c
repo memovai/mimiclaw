@@ -237,6 +237,26 @@ static int cmd_feishu_send(int argc, char **argv)
     return (err == ESP_OK) ? 0 : 1;
 }
 
+static int model_update_result(esp_err_t err)
+{
+    if (err == ESP_ERR_INVALID_ARG) puts("Invalid provider, model, key or HTTPS endpoint.");
+    else if (err == ESP_ERR_INVALID_STATE) puts("Model busy. Retry when idle.");
+    else if (err != ESP_OK) printf("Model configuration failed (%s). Check settings.\n", esp_err_to_name(err));
+    return err != ESP_OK;
+}
+
+static int cmd_model_use(int argc, char **argv)
+{
+    if (argc < 3 || argc > 4) {
+        puts("Usage: model_use <openai|anthropic|gemini> <model> [OpenAI-compatible HTTPS URL]");
+        return 1;
+    }
+    if (model_update_result(llm_use(argv[1], argv[2], argc == 4 ? argv[3] : NULL))) return 1;
+    printf("Using %s / %s at %s. %s\n", llm_provider_name(), llm_model_name(),
+           llm_authority(), llm_key_configured() ? "Key configured." : "Set the key with set_api_key.");
+    return 0;
+}
+
 /* --- set_api_key command --- */
 static struct {
     struct arg_str *key;
@@ -250,7 +270,7 @@ static int cmd_set_api_key(int argc, char **argv)
         arg_print_errors(stderr, api_key_args.end, argv[0]);
         return 1;
     }
-    llm_set_api_key(api_key_args.key->sval[0]);
+    if (model_update_result(llm_set_api_key(api_key_args.key->sval[0]))) return 1;
     printf("API key saved.\n");
     return 0;
 }
@@ -268,7 +288,7 @@ static int cmd_set_model(int argc, char **argv)
         arg_print_errors(stderr, model_args.end, argv[0]);
         return 1;
     }
-    llm_set_model(model_args.model->sval[0]);
+    if (model_update_result(llm_set_model(model_args.model->sval[0]))) return 1;
     printf("Model set.\n");
     return 0;
 }
@@ -286,7 +306,7 @@ static int cmd_set_model_provider(int argc, char **argv)
         arg_print_errors(stderr, provider_args.end, argv[0]);
         return 1;
     }
-    llm_set_provider(provider_args.provider->sval[0]);
+    if (model_update_result(llm_set_provider(provider_args.provider->sval[0]))) return 1;
     printf("Model provider set.\n");
     return 0;
 }
@@ -514,8 +534,8 @@ static struct { struct arg_str *url; struct arg_end *end; } oaiurl_args;
 static int cmd_set_openai_url(int argc, char **argv) {
     int nerr = arg_parse(argc, argv, (void**)&oaiurl_args);
     if (nerr) { arg_print_errors(stderr, oaiurl_args.end, argv[0]); return 1; }
-    llm_set_openai_url(oaiurl_args.url->sval[0]);
-    printf("OpenAI-compatible URL set. Restart to fully apply.\n");
+    if (model_update_result(llm_set_openai_url(oaiurl_args.url->sval[0]))) return 1;
+    printf("OpenAI-compatible URL updated. Check llm_info for key status.\n");
     return 0;
 }
 
@@ -907,7 +927,7 @@ static int cmd_config_show(int argc, char **argv)
     print_config("WiFi SSID",  MIMI_NVS_WIFI,   MIMI_NVS_KEY_SSID,     MIMI_SECRET_WIFI_SSID,  false);
     print_config("WiFi Pass",  MIMI_NVS_WIFI,   MIMI_NVS_KEY_PASS,     MIMI_SECRET_WIFI_PASS,  true);
     print_config("TG Token",   MIMI_NVS_TG,     MIMI_NVS_KEY_TG_TOKEN, MIMI_SECRET_TG_TOKEN,   true);
-    print_config("API Key",    MIMI_NVS_LLM,    MIMI_NVS_KEY_API_KEY,  MIMI_SECRET_API_KEY,    true);
+    printf("  Model key: %s (active destination)\n", llm_key_configured() ? "configured" : "missing");
     print_config("Model",      MIMI_NVS_LLM,    MIMI_NVS_KEY_MODEL,    MIMI_SECRET_MODEL,      false);
     print_config("Provider",   MIMI_NVS_LLM,    MIMI_NVS_KEY_PROVIDER, MIMI_SECRET_MODEL_PROVIDER, false);
     print_config("Proxy Host", MIMI_NVS_PROXY,  MIMI_NVS_KEY_PROXY_HOST, MIMI_SECRET_PROXY_HOST, false);
@@ -921,6 +941,7 @@ static int cmd_config_show(int argc, char **argv)
 /* --- config_reset command --- */
 static int cmd_config_reset(int argc, char **argv)
 {
+    if (!llm_try_lock()) return model_update_result(ESP_ERR_INVALID_STATE);
     const char *namespaces[] = {
         MIMI_NVS_WIFI, MIMI_NVS_TG, MIMI_NVS_LLM, MIMI_NVS_PROXY, MIMI_NVS_SEARCH
     };
@@ -932,6 +953,7 @@ static int cmd_config_reset(int argc, char **argv)
             nvs_close(nvs);
         }
     }
+    llm_unlock();
     printf("Connection reset requested. Telegram owner and saved offline job unchanged.\n");
     return 0;
 }
@@ -1097,6 +1119,7 @@ static int cmd_llm_info(int argc, char **argv)
     printf("provider=%s model=%s temperature=", llm_provider_name(),
            llm_model_name());
     if (t < 0) printf("default\n"); else printf("%.2f\n", t);
+    printf("host=%s key=%s\n", llm_authority(), llm_key_configured() ? "configured" : "missing");
     return 0;
 }
 
@@ -1614,6 +1637,7 @@ static int cmd_doctor(int argc, char **argv)
     printf("WiFi: %s\n", wifi_manager_is_connected() ? "connected" :
            wifi_manager_has_credentials() ? "disconnected" : "not configured");
     printf("Clock: %s\n", clock_service_valid(time(NULL)) ? "date plausible" : "not set");
+    printf("Model: %s / %s at %s\n", llm_provider_name(), llm_model_name(), llm_authority());
     printf("Model key: %s. %s\n", llm_key_configured() ? "present" : "missing",
            model_hint(llm_last_result()));
     int64_t owner = telegram_owner_get();
@@ -1798,6 +1822,11 @@ esp_err_t serial_cli_init(void)
     };
     esp_console_cmd_register(&mem_recall_cmd);
 
+    const esp_console_cmd_t use_cmd = {
+        .command = "model_use", .func = cmd_model_use,
+        .help = "Select provider and model, optionally specify OpenAI-compatible HTTPS endpoint",
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&use_cmd));
     esp_console_cmd_t llm_info_cmd = {
         .command = "llm_info",
         .help = "Report the provider, model and temperature in use",

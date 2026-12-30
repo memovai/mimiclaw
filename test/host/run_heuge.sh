@@ -15,3 +15,9 @@ return tonumber(input, 16) * 2, 0
 LUA
 bash heuge/build.sh "$out" "$out/models"
 PYTHONPATH=experiments/heuge python3 test/host/test_heuge.py "$out/host"
+PYTHONPATH=experiments/heuge python3 test/host/test_gateway.py "$out/host"
+touch "$out/nvs.h"
+cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I"$out" -Itest/host/shim -Imain test/host/test_search_store.c -o "$out/test_store"
+"$out/test_store"
+PYTHONPATH=experiments/heuge python3 test/host/test_discover.py "$out/host"

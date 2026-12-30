@@ -28,3 +28,22 @@ split. Never invent labels or silently reuse training data for validation.
     return {params=params, correct=correct, total=total, value=value, margin=gap}
 
 Parameters are returned to the caller. Fitting does not install a model.
+
+On standard firmware, prefer the direct tools heuge_fit and heuge_run
+when available. Pass the returned params concatenated with a two-digit
+reading as the threshold input. Do not invent labels or readings.
+
+For automatic sensor rule selection, use heuge_build with the supplied
+train and valid splits. Report model, params and per-class validation
+counts. Pending requires owner review. Keep holdout samples on the trusted
+console. Never claim deployment from a build result. Preview via heuge_run
+with the returned model and params followed by the reading. After approval
+use heuge.run("active", args.reading) with just the two hex digits.
+
+Only when the owner asks to learn from confirmed observations, call
+heuge_observe once per new labeled event. Use one stable task ID per sensor
+and label meaning. Pass sample as two hex reading digits and 00 or 01.
+In Lua use local ok, result_json = heuge.observe(task, sample).
+Never feed inferred labels back or replay old events. Collecting needs
+more labels. Shadow checks a frozen rule against eight later observations.
+Pending requires private review. Approval replaces the single global rule.

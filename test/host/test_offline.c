@@ -83,6 +83,9 @@ int main(void)
     heuge_register();
     assert(command(2, (char *[]){"heuge","list"}) == 1);
     script("assert(gpio and not storage and not skill and not tool and not io and not os) "
+           "local ok,msg = heuge.observe('temp','1100') "
+           "assert(ok and msg:find('collecting')) "
+           "assert(not heuge.observe('temp','1102')) "
            "local p,n,m = heuge.fit_threshold('0000ff01','1100ee01') "
            "assert(p=='8000' and n==2 and m==2 and heuge.run('threshold',p..'c8')==1) "
            "local row = string.rep('0',12)..'fff'..string.rep('0',13) "

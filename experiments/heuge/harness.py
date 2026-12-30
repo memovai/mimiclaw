@@ -37,12 +37,34 @@ class Harness:
             return {"error": "invalid_request"}
         if req.get("op") == "list":
             command = "heuge list"
-        elif req.get("op") == "fit":
+        elif req.get("op") in ("observe", "forget"):
+            task = req.get("task")
+            if not isinstance(task, str) or not re.fullmatch("[a-z][a-z0-9_-]{0,15}", task):
+                return {"error": "invalid_task"}
+            command = "heuge " + req["op"] + " " + task
+            if req["op"] == "observe":
+                sample = req.get("sample")
+                if not isinstance(sample, str) or not re.fullmatch("[a-fA-F0-9]{2}0[01]", sample):
+                    return {"error": "invalid_observation"}
+                command += " " + sample
+        elif req.get("op") in ("fit", "build"):
             parts = [req.get("train"), req.get("valid")]
             if not all(isinstance(v, str) and re.fullmatch(r"(?:[a-fA-F0-9]{2}0[01]){1,256}", v)
                        for v in parts):
                 return {"error": "invalid_samples"}
-            command = "heuge fit " + " ".join(parts)
+            command = "heuge " + req["op"] + " " + " ".join(parts)
+        elif req.get("op") in ("rollback", "status", "history"):
+            command = "heuge " + req["op"]
+        elif req.get("op") in ("approve", "reject"):
+            params = req.get("params")
+            if not isinstance(params, str) or not re.fullmatch("[0-9a-f]{4}(?:[0-9a-f]{2})?", params):
+                return {"error": "invalid_params"}
+            command = "heuge " + req["op"] + " " + params
+            if req["op"] == "approve":
+                holdout = req.get("holdout")
+                if not isinstance(holdout, str) or not re.fullmatch("(?:[a-fA-F0-9]{2}0[01]){2,256}", holdout):
+                    return {"error": "invalid_samples"}
+                command += " " + holdout
         elif req.get("op") == "stage":
             blob = req.get("package")
             if not isinstance(blob, str) or not re.fullmatch("[a-fA-F0-9]{1964}", blob):
@@ -94,6 +116,9 @@ class Harness:
                 raise RuntimeError("unexpected model or trial state")
             if req["op"] in ("stage", "discard") and reply.get("staged") != (req["op"] == "stage"):
                 raise RuntimeError("unexpected staging state")
+            if req["op"] == "build" and (reply.get("state") != "pending" or
+                    reply.get("model") not in ("interval", "threshold")):
+                raise RuntimeError("unexpected build response")
             if req["op"] == "fit" and reply.get("model") != "threshold":
                 raise RuntimeError("unexpected fit response")
         return reply

@@ -18,7 +18,7 @@ const page = vm.createContext({
     calls.push({ path, opts });
     return {
       ok: opts.headers.Authorization === 'Bearer sample-token',
-      json: async () => path === '/config' ? { ssid: 'home', model: 'old' } : { ok: true },
+      json: async () => path === '/config' ? { ssid: 'home', model: 'old', provider: 'openai', openai_host: 'gateway.local' } : { ok: true },
     };
   },
 });
@@ -34,6 +34,8 @@ for (const token of ['wrong', 'sample-token']) {
   assert.equal(field('save-btn').disabled, token === 'wrong');
 }
 assert.deepEqual(calls.map(c => c.path), ['/config', '/config']);
+assert.equal(field('openai-host').textContent, 'gateway.local');
+assert.equal(field('gateway').hidden, false);
 page.save();
 assert.equal(calls.length, 2);
 field('model').value = 'new';
@@ -45,4 +47,14 @@ assert.equal(path, '/save');
 assert.equal(opts.headers.Authorization, 'Bearer sample-token');
 assert.equal(opts.redirect, 'error');
 assert.deepEqual(JSON.parse(opts.body), {model: 'new', search_key: null});
+field('oai_url').value = 'https://gateway.local/v1';
+page.save();
+await setImmediate();
+assert.equal(JSON.parse(calls.at(-1).opts.body).provider, 'openai');
+field('provider').value = 'gemini';
+field('provider').onchange();
+assert.equal(field('gateway').hidden, true);
+page.save();
+await setImmediate();
+assert.equal(JSON.parse(calls.at(-1).opts.body).oai_url, undefined);
 console.log('Onboarding UI passed');

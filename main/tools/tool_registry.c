@@ -10,6 +10,7 @@
 #include "tools/tool_memory.h"
 #include "memory/mem_level.h"
 #include "tools/tool_lua.h"
+#include "heuge/fit_tool.h"
 #include "tools/tool_plan.h"
 #include "esp_random.h"
 
@@ -35,7 +36,12 @@ static mimi_tool_t s_tools[MAX_TOOLS];
    also remove the model's ability to reach it, so lua_* tools are neither
    advertised nor executable while this is off. */
 static _Atomic bool s_lua_enabled = true;
-static bool is_lua_tool(const mimi_tool_t *t) { return strncmp(t->name, "lua_", 4) == 0; }
+static bool is_lua_tool(const mimi_tool_t *t)
+{
+    return strncmp(t->name, "lua_", 4) == 0 || !strcmp(t->name, "heuge_fit") ||
+           !strcmp(t->name, "heuge_run") || !strcmp(t->name, "heuge_build") ||
+           !strcmp(t->name, "heuge_observe");
+}
 void tool_registry_set_lua_enabled(bool on)
 {
     s_lua_enabled = on;
@@ -492,6 +498,12 @@ esp_err_t tool_registry_init(void)
         .execute = tool_lua_run_execute,
     };
     register_tool(&lr);
+    if (!MIMI_BENCHMARK_ENABLED) {
+        register_tool(&heuge_fit_tool);
+        register_tool(&heuge_run_tool);
+        register_tool(&heuge_observe_tool);
+        register_tool(&heuge_build_tool);
+    }
 
     build_tools_json();
 

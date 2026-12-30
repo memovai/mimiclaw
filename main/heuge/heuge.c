@@ -1,4 +1,5 @@
 #include "heuge.h"
+#include "search.h"
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
@@ -122,10 +123,26 @@ static const char *predict(context_t *c, double *value, double *margin)
     return error;
 }
 
+static const char *resolve(context_t *c, const char *name, char buf[9])
+{
+    if (!name || !c->hex) return "invalid_input";
+    if (strcmp(name,"active")) {
+        c->model = lookup(name);
+        return NULL;
+    }
+    if (strlen(c->hex) != 2) return "invalid_input";
+    if (!heuge_active(buf)) return "no_active";
+    c->model = lookup(strlen(buf)==4 ? "threshold" : "interval");
+    strcat(buf,c->hex);
+    c->hex = buf;
+    return NULL;
+}
+
 int heuge_predict(const char *name, const char *hex, double *value, double *margin)
 {
-    context_t c = {.model = lookup(name), .hex = hex};
-    return predict(&c, value, margin) ? 1 : 0;
+    context_t c = {.hex = hex};
+    char buf[9];
+    return resolve(&c,name,buf) || predict(&c,value,margin);
 }
 
 static long long now_us(void)
@@ -160,6 +177,23 @@ int heuge_command(int argc, char **argv)
         puts("HEUGE {\"staged\":false}");
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "observe")) {
+        char out[256];
+        int status = heuge_observe(argv[2], argv[3], out, sizeof(out));
+        printf("HEUGE %s\n", out);
+        return status;
+    }
+    if (argc >= 2 && (!strcmp(argv[1], "history") || !strcmp(argv[1], "forget")))
+        return heuge_owner(argc, argv);
+    if (argc == 4 && !strcmp(argv[1], "build")) {
+        char out[192];
+        int status = heuge_build(argv[2],argv[3],out,sizeof(out));
+        printf("HEUGE %s\n",out);
+        return status;
+    }
+    if (argc >= 2 && (!strcmp(argv[1],"status") || !strcmp(argv[1],"approve") ||
+        !strcmp(argv[1],"reject") || !strcmp(argv[1],"rollback")))
+        return heuge_owner(argc,argv);
     if (argc == 4 && !strcmp(argv[1], "fit")) {
         heuge_fit_t result;
         int status = heuge_fit(argv[2], argv[3], &result);
@@ -193,17 +227,19 @@ int heuge_command(int argc, char **argv)
         puts("HEUGE {\"error\":\"usage\"}");
         return 1;
     }
-    context_t c = {.model = lookup(argv[2]), .hex = argv[3],
+    char buf[9];
+    context_t c = {.hex = argv[3],
                    .params = testing ? trial : NULL};
     double value, margin;
     long long start = now_us();
-    const char *error = predict(&c, &value, &margin);
+    const char *error = resolve(&c,argv[2],buf);
+    if (!error) error = predict(&c, &value, &margin);
     if (error) {
         printf("HEUGE {\"error\":\"%s\"}\n", error);
         return 1;
     }
     printf("HEUGE {\"trial\":%s,\"model\":\"%s\",\"version\":%u,\"value\":%.17g,\"margin\":%.9g,"
            "\"elapsed_us\":%lld,\"peak_lua_bytes\":%zu}\n",
-           testing ? "true" : "false", c.model->name, c.model->version, value, margin, now_us()-start, c.peak);
+           testing ? "true" : "false", argv[2], c.model->version, value, margin, now_us()-start, c.peak);
     return 0;
 }

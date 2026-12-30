@@ -1,6 +1,7 @@
 #include "config_fields.h"
 #include "mimi_config.h"
 #include "nvs.h"
+#include "llm/key_store.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -19,9 +20,11 @@ typedef struct {
 static const field_t fields[] = {
     {"ssid", MIMI_NVS_WIFI, MIMI_NVS_KEY_SSID, 31, MIMI_SECRET_WIFI_SSID},
     {"password", MIMI_NVS_WIFI, MIMI_NVS_KEY_PASS, 63, NULL},
-    {"api_key", MIMI_NVS_LLM, MIMI_NVS_KEY_API_KEY, 319, NULL},
     {"model", MIMI_NVS_LLM, MIMI_NVS_KEY_MODEL, 63, MIMI_SECRET_MODEL},
     {"provider", MIMI_NVS_LLM, MIMI_NVS_KEY_PROVIDER, 15, MIMI_SECRET_MODEL_PROVIDER},
+    {"oai_url", MIMI_NVS_LLM, LLM_OAI_URL, 159, NULL},
+    /* Write the key after selecting its destination. */
+    {"api_key", MIMI_NVS_LLM, MIMI_NVS_KEY_API_KEY, 319, NULL},
     {"tg_token", MIMI_NVS_TG, MIMI_NVS_KEY_TG_TOKEN, 127, NULL},
     {"feishu_app_id", MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_ID, 63, MIMI_SECRET_FEISHU_APP_ID},
     {"feishu_app_secret", MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_SECRET, 127, NULL},
@@ -60,6 +63,23 @@ cJSON *onboard_public_config(void)
             return NULL;
         }
     }
+    // Show the destination, without returning a private gateway path.
+    char address[160] = MIMI_OPENAI_API_URL;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(MIMI_NVS_LLM, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        size_t n = sizeof(address);
+        err = nvs_get_str(h, LLM_OAI_URL, address, &n);
+        nvs_close(h);
+    }
+    llm_endpoint_t ep;
+    const char *url = err == ESP_ERR_NVS_NOT_FOUND ? MIMI_OPENAI_API_URL : address;
+    const char *host = (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) &&
+        llm_parse_endpoint(url, &ep) ? ep.authority : "invalid";
+    if (!cJSON_AddStringToObject(root, "openai_host", host)) {
+        cJSON_Delete(root);
+        return NULL;
+    }
     return root;
 }
 
@@ -75,7 +95,13 @@ static bool valid_value(const field_t *f, const cJSON *item)
                strtoul(s, NULL, 10) <= UINT16_MAX;
     if (!strcmp(f->name, "proxy_type")) return !strcmp(s, "http") || !strcmp(s, "socks5");
     if (!strcmp(f->name, "provider"))
-        return !strcmp(s, "anthropic") || !strcmp(s, "openai") || !strcmp(s, "gemini");
+        return llm_valid_provider(s);
+    if (!strcmp(f->name, "oai_url")) {
+        llm_endpoint_t ep;
+        return llm_parse_endpoint(s, &ep);
+    }
+    if (!strcmp(f->name, "model") || !strcmp(f->name, "api_key"))
+        return llm_valid_field(s, f->limit + 1);
     return true;
 }
 
@@ -84,9 +110,15 @@ static esp_err_t write_field(const field_t *f, const cJSON *item)
     nvs_handle_t h;
     esp_err_t err = nvs_open(f->ns, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
+    if (!strcmp(f->name, "provider") || !strcmp(f->name, "oai_url")) {
+        err = llm_pin_old_key(h);
+        if (err != ESP_OK) { nvs_close(h); return err; }
+    }
     if (cJSON_IsNull(item)) {
         err = nvs_erase_key(h, f->key);
         if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    } else if (!strcmp(f->name, "api_key")) {
+        err = llm_store_key(h, item->valuestring);
     } else if (!strcmp(f->name, "proxy_port")) {
         err = nvs_set_u16(h, f->key, (uint16_t)strtoul(item->valuestring, NULL, 10));
     } else {
@@ -130,6 +162,10 @@ esp_err_t onboard_apply_config(const char *body, size_t len)
         if (i == FIELD_COUNT || values[i] || !valid_value(&fields[i], item)) goto done;
         values[i] = item;
     }
+    const cJSON *url = cJSON_GetObjectItemCaseSensitive(root, "oai_url");
+    const cJSON *provider = cJSON_GetObjectItemCaseSensitive(root, "provider");
+    if (cJSON_IsString(url) && *url->valuestring &&
+        (!cJSON_IsString(provider) || strcmp(provider->valuestring, "openai"))) goto done;
     /* Validate the entire request before touching any NVS namespace. */
     for (size_t i = 0; i < FIELD_COUNT; ++i) {
         item = values[i];
