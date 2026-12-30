@@ -1,5 +1,6 @@
 #include "fit_tool.h"
 #include "heuge.h"
+#include "search.h"
 #include "cJSON.h"
 #include <stdio.h>
 #include <string.h>
@@ -49,6 +50,38 @@ const mimi_tool_t heuge_fit_tool = {
     .execute = fit_tool,
 };
 
+static esp_err_t build_tool(const char *input, char *output, size_t size)
+{
+    if (!input || !output || !size) return ESP_ERR_INVALID_ARG;
+    cJSON *root = model_args(input);
+    const cJSON *train = cJSON_GetObjectItemCaseSensitive(root,"train");
+    const cJSON *valid = cJSON_GetObjectItemCaseSensitive(root,"valid");
+    if (!cJSON_IsString(train) || !cJSON_IsString(valid)) {
+        cJSON_Delete(root);
+        snprintf(output,size,"{\"error\":\"invalid_samples\"}");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (size < 192) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+    int error = heuge_build(train->valuestring,valid->valuestring,output,size);
+    cJSON_Delete(root);
+    return error ? ESP_ERR_INVALID_ARG : ESP_OK;
+}
+
+const mimi_tool_t heuge_build_tool = {
+    .name = "heuge_build",
+    .description = "Search threshold and interval rules on labeled uint8 data and request owner "
+        "review. Use only supplied independent train and valid splits, each 2-256 concatenated "
+        "hex records (two digits reading then 00/01 label). Ask for missing data. Counts are "
+        "correct per class versus classes totals. Pending does not mean deployed. USB approval only.",
+    .input_schema_json = "{\"type\":\"object\",\"properties\":{"
+        "\"train\":{\"type\":\"string\"},\"valid\":{\"type\":\"string\"}},"
+        "\"required\":[\"train\",\"valid\"],\"additionalProperties\":false}",
+    .execute = build_tool,
+};
+
 static esp_err_t run_tool(const char *input, char *output, size_t size)
 {
     if (!input || !output || !size) return ESP_ERR_INVALID_ARG;
@@ -71,7 +104,8 @@ static esp_err_t run_tool(const char *input, char *output, size_t size)
 
 const mimi_tool_t heuge_run_tool = {
     .name = "heuge_run",
-    .description = "Run a bundled Heuge model offline. For threshold concatenate four hex "
+    .description = "Run offline. For active use a two-digit reading. For interval append it to six hex "
+        "digits from heuge_build. For threshold concatenate four hex "
         "digits from heuge_fit params and two hex digits for the reading. For mnist use "
         "784 row-major hex grayscale pixels. Never invent samples. Margin is not a probability.",
     .input_schema_json = "{\"type\":\"object\",\"properties\":{"

@@ -272,6 +272,8 @@ idf.py -p /dev/cu.usbserial-110 monitor
 
 [Heuge 离线模型系统](heuge/README.md)让 Lua 技能和串口 harness 共用板端模型。第一个示例是 MNIST 手写数字识别。运行 `bash heuge/build.sh` 和 `python3 heuge/models/mnist/demo.py` 即可在电脑上试画。
 
+单路传感器二分类可调用 `heuge_build` 自动比较阈值和区间规则。设备所有者在串口用独立样本验收后，Lua 就能用 `heuge.run("active", "80")` 离线预测。参见[构建、审批和回滚示例](heuge/README.md#search-and-approve-a-sensor-rule)。
+
 [Heuge 接入指南](docs/HEUGE_GATEWAY.md)介绍板端 HTTP 拟合与推理、已有模型 API 的工具调用，以及可选的 Codex、Claude Code 和 Ollama 网关。
 
 在私密 USB 串口里运行 `doctor` 查看本地诊断，运行 `pair` 获取配网热点密码和设备令牌。两者每次重启都会更换。[管理页面](docs/WIFI_ONBOARDING_AP.md)和 WebSocket 使用明文传输，只在可信网络使用。

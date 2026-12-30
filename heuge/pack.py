@@ -9,6 +9,8 @@ def pack(root):
     entries = []
     for path in sorted(root.glob("*/manifest.json")):
         name = path.parent.name
+        if name == "active":
+            raise ValueError("active is reserved for the approved rule")
         spec = json.loads(path.read_text())
         for field in (name, spec["encoding"], spec["output"]):
             if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", field):

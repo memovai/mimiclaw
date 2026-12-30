@@ -6,6 +6,49 @@ sources and run the same C entry point with the repository's Lua 5.4.8.
 MNIST is the first example. Training, drawing and dataset scoring live under
 [models/mnist](models/mnist) and are optional.
 
+## Search and approve a sensor rule
+
+Use one uint8 reading and a binary label per example. Encode both bytes as
+hex, for example `8001` for reading 128 with label 1. Supply 2–256 examples
+with both classes in each split. Keep the owner's test set out of chat.
+
+Run these synthetic examples on a trusted serial console or in one session
+of `build/heuge/host`. Enable Lua tools on the board first.
+
+```
+heuge build 00008001ff00 10007001ef00
+heuge status
+heuge run interval 40c00080
+heuge approve 40c000 20009001df00
+heuge run active 80
+heuge rollback
+```
+
+The training search tests midpoints between distinct readings, considering
+both label directions for each threshold and bounded interval. It scores
+at most 65,280 alternatives, breaking training ties by wider minimum gap.
+Validation compares the two finalists by mean per-class accuracy. Each class
+must have more than half correct. A tie favors the two-byte threshold.
+The three-byte interval stores lower bound (inclusive), upper bound
+(exclusive) and inversion flag. Here `40c000` predicts 1 from 64 through 191.
+The report gives validation totals in `classes` and correct counts per
+finalist in label order [0, 1]. An unavailable finalist gets [0, 0].
+
+A single pending request lives in RAM. Repeat the same build to inspect it
+or use `heuge reject 40c000` to clear it. Approval requires the exact displayed
+parameters and a separate holdout. It enforces the same majority gate and
+rejects a drop in mean per-class accuracy against the active rule. A failed
+score discards the candidate. Histogram fingerprints catch identical splits
+even after shuffling. They cannot detect partial overlap or prove independence.
+The tiny example demonstrates the workflow. Use representative data for deployment.
+
+The board stores the active rule and one prior rule in NVS. Rollback consumes
+the prior version or clears the active slot if none exists. The desktop runner
+loses all state at exit. Use `heuge.run("active", "80")` in offline Lua after
+approval. The trusted local JSONL harness also accepts build, status, approve,
+reject and rollback operations. Keep that channel private. HTTP and chat can
+propose and predict only. MNIST retains its separate trial workflow.
+
 ## Run locally
 
 From the repository root, use Python 3.10+, Bash and a C compiler. Linux hosts need OpenSSL development headers or IDF_PATH set to ESP-IDF 5.5.2. The host

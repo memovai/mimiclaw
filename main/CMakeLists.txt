@@ -3,6 +3,7 @@ idf_component_register(
         "mimi.c"
         "heuge/heuge.c"
         "heuge/build.c"
+        "heuge/search.c"
         "heuge/fit_tool.c"
         "heuge/http.c"
         "heuge/adapter.c"

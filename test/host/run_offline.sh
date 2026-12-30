@@ -21,6 +21,6 @@ done
     '-DMBEDTLS_CONFIG_FILE="sha_config.h"' -I"$tls/include" \
     "$tls/library/sha256.c" "$tls/library/platform_util.c" \
     -I"$out" -Itest/host/shim -Imain -I"$json" -I"$lua/include" -I"$lua/lua" \
-    test/host/test_offline.c main/heuge/heuge.c main/heuge/build.c "${core[@]}" "$json/cJSON.c" "$lua/src/lua_mod_json.c" \
+    test/host/test_offline.c main/heuge/heuge.c main/heuge/build.c main/heuge/search.c "${core[@]}" "$json/cJSON.c" "$lua/src/lua_mod_json.c" \
     "$lua/src/lua_mod_log.c" -lm -o "$out/test"
 (cd "$out" && ./test)

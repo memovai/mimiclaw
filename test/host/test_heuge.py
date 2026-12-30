@@ -46,6 +46,35 @@ with Harness(host=sys.argv[1]) as runner:
         assert run("threshold", model["params"] + "80")["value"] == 1-invert
     assert run("threshold", "800212")["error"] == "model_error"
 
+    def build(train, valid):
+        return runner.request(dict(op="build", train=train, valid=valid))
+
+    def approve(params, holdout):
+        return runner.request(dict(op="approve", params=params, holdout=holdout))
+
+    assert run("active", "80")["error"] == "no_active"
+    assert build("0000ff01", "ff010000")["error"] == "reused_split"
+    assert build("0000ff01", "0001ff00")["error"] == "no_fit"
+    proposal = build("00008001ff00", "10007001ef00")
+    assert proposal == dict(state="pending", model="interval", params="40c000", trials=6,
+                            classes=[2, 1], threshold=[1, 1], interval=[2, 1])
+    assert build("00008001ff00", "10007001ef00") == proposal
+    assert build("0000ff01", "1200ee01")["error"] == "review_pending"
+    assert approve("8000", "2000df01")["error"] == "stale_candidate"
+    assert approve("40c000", "ef0070011000")["error"] == "reused_split"
+    assert run("active", "80")["error"] == "no_active"
+    assert approve("40c000", "20009001df00")["active"] == "40c000"
+    for x in range(256):
+        assert run("active", f"{x:02x}")["value"] == int(64 <= x < 192)
+    assert build("00018000ff01", "10017000ef01")["params"] == "40c001"
+    assert run("interval", "40c00180")["value"] == 0
+    assert not runner.request(dict(op="reject", params="40c001"))["pending"]
+    assert build("0000ff01", "1200ee01")["params"] == "8000"
+    # New rule passes both class majorities but regresses on the incumbent.
+    assert approve("8000", "00001000ff009001")["error"] == "holdout_failed"
+    assert run("active", "ff")["value"] == 0
+    assert not runner.request(dict(op="rollback"))["active"]
+
     # A constant class-6 winner tests Q8 bias layout and trial isolation.
     head = struct.pack("<4sBBBBHHI16s", b"HGE0", 1, 4, 9, 8, 200, 392, 918, b"mnist-hog-v1")
     payload = bytes(900) + struct.pack("<9h", 0, 0, 0, 0, 0, 384, 0, 0, 0)

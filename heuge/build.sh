@@ -16,4 +16,4 @@ if [[ $(uname) != Darwin ]]; then
     fi
 fi
 "${CC:-cc}" -O2 -std=gnu11 -Icomponents/lua/lua -Imain/heuge -I"$out" \
-    heuge/host.c main/heuge/heuge.c main/heuge/build.c components/lua/lua/*.c "${crypto[@]}" -o "$out/host"
+    heuge/host.c main/heuge/heuge.c main/heuge/build.c main/heuge/search.c components/lua/lua/*.c "${crypto[@]}" -o "$out/host"

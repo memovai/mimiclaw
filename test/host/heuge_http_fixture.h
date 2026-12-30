@@ -16,7 +16,7 @@ typedef struct {
 } httpd_uri_t;
 typedef int SemaphoreHandle_t;
 static int route_count, busy, lua_enabled=1, signaled;
-static httpd_uri_t routes[2];
+static httpd_uri_t routes[3];
 #define HTTP_POST 1
 #define pdTRUE 1
 #define pdPASS 1
@@ -30,7 +30,7 @@ static httpd_uri_t routes[2];
 #define xTaskCreate(fn,n,stack,arg,p,h) (busy ? 0 : (fn(arg),1))
 #define vTaskDelete(t) ((void)0)
 static int httpd_register_uri_handler(int server,const httpd_uri_t *route) {
-    assert(route_count < 2 && route->method == HTTP_POST);
+    assert(route_count < 3 && route->method == HTTP_POST);
     routes[route_count++] = *route;
     return ESP_OK;
 }
@@ -50,7 +50,7 @@ bool tool_registry_lua_enabled(void) {return lua_enabled;}
 
 static void check_local_api(void)
 {
-    assert(heuge_http_register(1)==ESP_OK && route_count==2);
+    assert(heuge_http_register(1)==ESP_OK && route_count==3);
     assert(!strcmp(routes[0].uri,"/v1/heuge/fit") && !strcmp(routes[1].uri,"/v1/heuge/run"));
     httpd_req_t req = {.user_ctx=routes[0].user_ctx,
                        .body="{\"train\":\"0000ff01\",\"valid\":\"1200ee01\"}"};
@@ -61,6 +61,10 @@ static void check_local_api(void)
     assert(routes[0].handler(&req)==ESP_FAIL && strstr(req.response,"lua_disabled"));
     lua_enabled=1;
     assert(routes[0].handler(&req)==ESP_OK && strstr(req.response,"8000"));
+    req.offset=0;
+    req.user_ctx=routes[2].user_ctx;
+    assert(!strcmp(routes[2].uri,"/v1/heuge/build"));
+    assert(routes[2].handler(&req)==ESP_OK && strstr(req.response,"pending"));
     req.user_ctx=routes[1].user_ctx;
     req.body="{\"model\":\"threshold\",\"input\":\"8000c8\"}";
     req.offset=0;

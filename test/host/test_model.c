@@ -113,20 +113,20 @@ static void simulate_prediction(cJSON *messages, bool anthropic)
     const char *saved = reply;
     int n = snprintf(schema,sizeof(schema),
         "[{\"name\":\"%s\",\"description\":\"%s\",\"input_schema\":%s}]",
-        heuge_fit_tool.name,heuge_fit_tool.description,heuge_fit_tool.input_schema_json);
+        heuge_build_tool.name,heuge_build_tool.description,heuge_build_tool.input_schema_json);
     assert(n>0 && n<(int)sizeof(schema));
     reply = anthropic ?
         "{\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\","
-        "\"name\":\"heuge_fit\",\"input\":{\"train\":\"0000ff01\",\"valid\":\"1200ee01\"}}]}" :
+        "\"name\":\"heuge_build\",\"input\":{\"train\":\"0000ff01\",\"valid\":\"1200ee01\"}}]}" :
         "{\"choices\":[{\"finish_reason\":\"tool_calls\",\"message\":{\"tool_calls\":["
-        "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"heuge_fit\","
+        "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"heuge_build\","
         "\"arguments\":\"{\\\"train\\\":\\\"0000ff01\\\",\\\"valid\\\":\\\"1200ee01\\\"}\"}}]}}]}";
     assert(llm_chat_tools("Fit on supplied splits",messages,schema,&response)==ESP_OK);
-    assert(strstr(post,"heuge_fit") && response.call_count==1);
-    assert(!strcmp(response.calls[0].name,heuge_fit_tool.name));
-    char fit[128];
-    assert(heuge_fit_tool.execute(response.calls[0].input,fit,sizeof(fit))==ESP_OK);
-    assert(strstr(fit,"\"params\":\"8000\"") && strstr(fit,"\"correct\":2"));
+    assert(strstr(post,"heuge_build") && response.call_count==1);
+    assert(!strcmp(response.calls[0].name,heuge_build_tool.name));
+    char fit[256];
+    assert(heuge_build_tool.execute(response.calls[0].input,fit,sizeof(fit))==ESP_OK);
+    assert(strstr(fit,"\"params\":\"8000\"") && strstr(fit,"\"pending"));
     llm_response_free(&response);
     n = snprintf(schema,sizeof(schema),
         "[{\"name\":\"%s\",\"description\":\"%s\",\"input_schema\":%s}]",
@@ -144,7 +144,7 @@ static void simulate_prediction(cJSON *messages, bool anthropic)
     char result[192];
     assert(heuge_run_tool.execute(response.calls[0].input,result,sizeof(result))==ESP_OK);
     assert(strstr(result,"\"value\":1,") && strstr(result,"\"margin\":72.5"));
-    printf("Simulated %s (%s) -> heuge_fit -> heuge_run -> %s\n",llm_provider_name(),llm_authority(),result);
+    printf("Simulated %s (%s) -> heuge_build -> heuge_run -> %s\n",llm_provider_name(),llm_authority(),result);
     llm_response_free(&response);
     reply = saved;
 }

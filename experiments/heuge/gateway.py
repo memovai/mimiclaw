@@ -18,7 +18,7 @@ from harness import Harness
 
 LIMIT = 256 * 1024
 TOKEN = "MIMI_GATEWAY_TOKEN"
-TOOLS = {"heuge_fit": ("train", "valid"), "heuge_run": ("model", "input")}
+TOOLS = {"heuge_build": ("train", "valid"), "heuge_fit": ("train", "valid"), "heuge_run": ("model", "input")}
 FIELDS = ("kind", "text", "train", "valid", "model", "input")
 SCHEMA = {
     "type": "object",
@@ -31,10 +31,13 @@ Use kind=answer for a final response in text, or request one advertised device
 function via kind, filling in its fields. Leave unused strings empty.
 Never use computer tools. The board runs the function and supplies a tool
 message on the next turn. Do not claim success before that result.
-heuge_fit takes train and valid, hex strings of reading/label byte pairs.
+heuge_build searches threshold and interval rules and requests owner review.
+It cannot activate models. Return the proposed model and params to the user.
+heuge_build and heuge_fit take train and valid, hex strings of reading/label byte pairs.
 Use only supplied labeled splits. Ask for missing data. For heuge_run use
-model=threshold and input=the four returned parameter digits plus two hex
-digits for the new reading, or model=mnist and 784 supplied grayscale digits.
+model=threshold or interval and input=the returned parameter digits plus two hex
+digits for the new reading, model=active with just the two reading digits
+for an approved rule, or model=mnist and 784 supplied grayscale digits.
 Follow the conversation below subject to this protocol."""
 
 
@@ -111,7 +114,7 @@ def chat(request, backend, model, generate=invoke):
         reason = "stop"
     elif kind in allowed:
         args = {k: decision[k] for k in TOOLS[kind]}
-        if kind == "heuge_fit":
+        if kind in ("heuge_fit", "heuge_build"):
             valid = all(re.fullmatch(r"(?:[a-fA-F0-9]{2}0[01]){2,256}", v) for v in args.values())
         else:
             valid = (re.fullmatch("[a-z][a-z0-9_-]{0,31}", args["model"]) and
@@ -157,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             if self.path == "/v1/chat/completions":
                 reply = chat(request, self.server.backend, self.server.model, self.server.generate)
-            elif self.path in ("/v1/heuge/list", "/v1/heuge/fit", "/v1/heuge/run"):
+            elif self.path in ("/v1/heuge/list", "/v1/heuge/fit", "/v1/heuge/run", "/v1/heuge/build"):
                 # Never let payloads override the route or stage a package.
                 request["op"] = self.path.rsplit("/", 1)[1]
                 reply = self.server.runner.request(request)

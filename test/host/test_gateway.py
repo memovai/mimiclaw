@@ -45,6 +45,11 @@ with Harness(host=sys.argv[1]) as runner:
             assert post("heuge/list", {"op": "stage"})[1]["models"]
             assert post("heuge/fit", {"train": "bad"})[0] == 400
             samples = {"train": "0000ff01", "valid": "1200ee01"}
+            for op in ("approve", "reject", "rollback", "status"):
+                assert post("heuge/" + op, {})[0] == 404
+            status, proposal = post("heuge/build", dict(samples, op="approve"))
+            assert status == 200 and proposal["state"] == "pending"
+            assert not runner.request(dict(op="status"))["active"]
             status, fit = post("heuge/fit", samples)
             assert status == 200 and fit["params"] == "8000"
             status, result = post("heuge/run", {"model": "threshold", "input": fit["params"] + "c8"})
@@ -66,6 +71,12 @@ with Harness(host=sys.argv[1]) as runner:
             for backend in ("claude", "ollama"):
                 chat(dict(request, model=backend + "-local"), backend, "local-test", decide)
             assert calls == ["codex"] * 3 + ["claude", "ollama"]
+            request["tools"][0]["function"]["name"] = "heuge_build"
+            def propose(*args):
+                return dict(decide(*args), kind="heuge_build")
+            response = chat(request, "codex", None, propose)
+            fn = response["choices"][0]["message"]["tool_calls"][0]["function"]
+            assert fn["name"] == "heuge_build" and json.loads(fn["arguments"]) == samples
         finally:
             server.shutdown()
             thread.join()

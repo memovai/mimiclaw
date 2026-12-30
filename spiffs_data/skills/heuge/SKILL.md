@@ -32,3 +32,10 @@ Parameters are returned to the caller. Fitting does not install a model.
 On standard firmware, prefer the direct tools heuge_fit and heuge_run
 when available. Pass the returned params concatenated with a two-digit
 reading as the threshold input. Do not invent labels or readings.
+
+For automatic sensor rule selection, use heuge_build with the supplied
+train and valid splits. Report model, params and per-class validation
+counts. Pending requires owner review. Keep holdout samples on the trusted
+console. Never claim deployment from a build result. Preview via heuge_run
+with the returned model and params followed by the reading. After approval
+use heuge.run("active", args.reading) with just the two hex digits.

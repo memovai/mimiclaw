@@ -9,7 +9,7 @@
 
 ## 1. Keep the existing model connection
 
-Standard firmware advertises `heuge_fit` and `heuge_run` to the existing
+Standard firmware advertises `heuge_build`, `heuge_fit` and `heuge_run` to the existing
 [model adapter](MODEL_SETUP.md) when `lua_tools on` is active. Use any configured
 Anthropic, Gemini or OpenAI-compatible model that supports function calls.
 No desktop bridge is needed. The benchmark tool list remains unchanged.
@@ -47,6 +47,21 @@ each. The two-byte parameter string is returned to the caller. Nothing is
 persisted or actuated. To recognize a digit send model `mnist` and 784
 row-major hex pixels. See [input formats](../heuge/README.md). These endpoints
 accept only bundled models. There is no HTTP package upload or code execution.
+
+### Request a rule comparison
+
+```sh
+curl -fsS "$BASE/v1/heuge/build" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"train":"00008001ff00","valid":"10007001ef00"}'
+```
+
+The equivalent chat request is “Use heuge_build with train=00008001ff00
+and valid=10007001ef00. Compare both rules and report the pending params.”
+Expect interval `40c000`. Test it with `/v1/heuge/run` using
+`{"model":"interval","input":"40c00080"}`. After [local approval](../heuge/README.md#search-and-approve-a-sensor-rule)
+use `{"model":"active","input":"80"}`. There is no remote approval route.
+Use the board endpoint alongside a USB console for deployment. Desktop
+HTTP proposals belong to the running process and expire when it exits.
 
 ## 3. Run a desktop gateway
 
@@ -86,7 +101,7 @@ for offline operation. The provider never receives the gateway bearer header.
 Keep the listener private and use a dedicated low-privilege account.
 
 The bridge implements non-streaming POST /v1/chat/completions. Its allowed
-actions are text replies and the two Heuge functions offered by the caller.
+actions are text replies and the Heuge functions offered by the caller.
 It returns a tool request, never automatically dispatches it to the board.
 The incoming chat body is limited to 256 KiB, with a 90-second backend timeout.
 The adapter does not forward arbitrary device tools, sampling parameters,

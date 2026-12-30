@@ -16,5 +16,5 @@ echo '#define MBEDTLS_SHA256_C' > "$out/sha_config.h"
     "$tls/library/sha256.c" "$tls/library/platform_util.c" \
     -I"$out" -Itest/host/shim -Imain -I"$json" \
     -Icomponents/lua/lua components/lua/lua/*.c main/heuge/heuge.c \
-    test/host/test_model.c main/heuge/build.c main/heuge/fit_tool.c "$json/cJSON.c" -lm -o "$out/test"
+    test/host/test_model.c main/heuge/build.c main/heuge/search.c main/heuge/fit_tool.c "$json/cJSON.c" -lm -o "$out/test"
 "$out/test"

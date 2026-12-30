@@ -1,4 +1,5 @@
 #include "heuge.h"
+#include "search.h"
 #include "mimi_lua.h"
 #include "lauxlib.h"
 #include "esp_console.h"
@@ -61,8 +62,9 @@ static int command(int argc, char **argv)
 
 void heuge_register(void)
 {
+    heuge_restore();
     const esp_console_cmd_t cmd = {
-        .command = "heuge", .help = "heuge list | run <model> <hex> | fit <train> <valid> | stage <hex> | discard", .func = command
+        .command = "heuge", .help = "heuge list | run <model> <hex> | fit/build <train> <valid> | status | approve <params> <holdout> | reject <params> | rollback | stage/trial/discard", .func = command
     };
     ESP_ERROR_CHECK(mimi_lua_register_module("heuge", open_heuge));
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
