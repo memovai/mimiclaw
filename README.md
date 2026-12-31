@@ -1,4 +1,4 @@
-# MimiClaw: Pocket AI Assistant on a $5 Chip
+# MimiClaw: Personal AI Agent on a $5 Chip
 
 <p align="center">
   <img src="assets/banner.png" alt="MimiClaw" width="500" />
